@@ -1,7 +1,7 @@
 {
   "name": "cinema-vault-desktop",
-  "version": "7.0.4",
-  "description": "Cinema Vault · 本地媒体库 桌面版",
+  "version": "7.0.5",
+  "description": "ORIKA · 私人媒体中心 桌面版",
   "main": "main.js",
   "author": {
     "name": "Cinema Vault"

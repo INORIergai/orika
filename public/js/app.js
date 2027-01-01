@@ -8316,7 +8316,7 @@ function openUpdateFolder() {
 }
 
 function openUpdateReleasePage() {
-    const url = updReleaseUrl || 'https://github.com/INORIergai/local-acgn-app/releases';
+    const url = updReleaseUrl || 'https://github.com/INORIergai/orika/releases';
     window.open(url, '_blank');
 }
 
@@ -8729,7 +8729,7 @@ async function accSaveManual() {
 }
 
 function openUpdateManualRelease() {
-    const repo = (updManualCache && updManualCache.repo) || 'INORIergai/local-acgn-app';
+    const repo = (updManualCache && updManualCache.repo) || 'INORIergai/orika';
     window.open('https://github.com/' + repo + '/releases/latest', '_blank');
 }
 
@@ -9700,15 +9700,7 @@ function renderSettings(config) {
                         <p class="settings-tip" style="margin-top:6px;">仅对扫描新入库且成功刮到番号+标题的 AV 生效；手动重刮不触发，源文件不会被移动到其他目录。多分片保留 CD 标记，NFO 与同名封面一并改名。开启后对之后入库的文件生效。</p>
 
                         <!-- round132：编辑保存同步到原文件 -->
-                        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin-top:10px;">
-                            <input type="checkbox" id="editSyncFiles" ${(config.editSync ? config.editSync.syncToDisk !== false : true) ? 'checked' : ''}>
-                            编辑保存后同步改写原文件（推荐）
-                        </label>
-                        <p class="settings-tip" style="margin-top:6px;">
-                            开启后，在详情里编辑标题并保存，会按「番号 标题」把磁盘上的视频文件改名，
-                            并把简介/片商/日期/女优/标签一并写回同名 .nfo。关掉则只改数据库，
-                            <b>下次扫描有可能把手改的标题按文件名推回去</b>。
-                        </p>
+                        <p class="settings-tip">编辑标题会同步改名，元数据写入作品同目录的同名 NFO。保存失败时保留原文件和记录。</p>
                     </div>
 
                     <div class="settings-save-bar">
@@ -10842,7 +10834,7 @@ function renderSettings(config) {
                             <button class="btn btn-sm" style="background:var(--primary);color:#fff;" onclick="copyBuildInfo()">📋 复制诊断信息</button>
                             <button class="btn btn-sm" onclick="runNetCheck()">🌐 重新检测网络</button>
                         </div>
-                        <p style="font-size:12px;color:var(--text-muted);margin-top:8px;">提 <a href="https://github.com/INORIergai/local-acgn-app/issues" target="_blank" style="color:var(--primary);">issue</a> 时先点「复制诊断信息」粘贴进去，能省一轮来回排障。</p>
+                        <p style="font-size:12px;color:var(--text-muted);margin-top:8px;">提 <a href="https://github.com/INORIergai/orika/issues" target="_blank" style="color:var(--primary);">issue</a> 时先点「复制诊断信息」粘贴进去，能省一轮来回排障。</p>
                     </div>
 
                     <!-- 局域网访问 -->
@@ -11118,7 +11110,7 @@ async function saveSettings() {
             },
             // round132：编辑保存 → 落盘同步（改名 + 写 NFO）
             editSync: {
-                syncToDisk: !!document.getElementById('editSyncFiles')?.checked,
+                syncToDisk: true,
                 renameFile: true,
                 writeNfo: true
             },
@@ -12721,7 +12713,7 @@ function startPosterRefetch() {
 
 // 清空所有海报
 async function clearAllPosters() {
-    if (!confirm('确定要清空所有海报吗？此操作不可恢复！')) {
+    if (!confirm('将删除所有已入库作品在原目录中的同名海报及缓存副本，包括私密分区。此操作不可恢复！')) {
         return;
     }
     
@@ -12730,7 +12722,7 @@ async function clearAllPosters() {
     }
     
     try {
-        const res = await fetch('/api/movie/clear-all-posters', { method: 'POST' });
+        const res = await fetch('/api/movie/clear-all-posters', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deleteFiles: true }) });
         const data = await res.json();
         
         if (data.code === 0) {
@@ -20705,7 +20697,7 @@ function initSidebarDnd() {
  * 显示层隐藏（守卫白名单制照旧：/api 门禁不受影响）。
  * localStorage.adultNavHidden 默认 '1'；首次解锁弹 confirm 二次确认。 */
 function isAdultNavHidden() {
-    try { return localStorage.getItem('adultNavHidden') !== '0'; } catch (e) { return true; }
+    try { return localStorage.getItem('adultNavHidden') !== '0' || localStorage.getItem('orika_stage_privacy_locked') === '1'; } catch (e) { return true; }
 }
 
 // r44：隐私内容独立组的固定成员（与 library.html data-privacy-group 内各项一致）
@@ -20758,14 +20750,8 @@ async function savePrivacySettings() {
     document.querySelectorAll('#adultNavList input[data-adult-item]').forEach(c => {
         prefs[c.dataset.adultItem] = c.checked ? 1 : 0;
     });
-    try { localStorage.setItem('adultNavItems', JSON.stringify(prefs)); } catch (e) { /* 忽略 */ }
     const anyShown = Object.values(prefs).some(v => v === 1);
-    if (anyShown && isAdultNavHidden()) {
-        /* 关键修复：勾了要显示却还被顶栏 🔒 总开关全藏 → 自动解除。
-         * 否则用户会看到「明明勾选了，侧栏还是没有」（round42 的实测反馈） */
-        try { localStorage.setItem('adultNavHidden', '0'); } catch (e) { /* 忽略 */ }
-    }
-    applyAdultNav();
+    if (anyShown && isAdultNavHidden() && !confirm('开启私密空间？剧场和原版工作台将显示私密分区。')) return;
     // 2) 分入口密码：勾选=上锁（没填密码的新勾选会被拦下），取消勾选=解锁
     const cur = (document.getElementById('sectionCurrent') || { value: '' }).value;
     let changed = 0;
@@ -20789,6 +20775,12 @@ async function savePrivacySettings() {
             changed++;
         }
     }
+    try {
+        localStorage.setItem('adultNavItems', JSON.stringify(prefs));
+        localStorage.removeItem('orika_stage_privacy_locked');
+        localStorage.setItem('adultNavHidden', anyShown ? '0' : '1');
+    } catch (e) { showNotification('保存显示设置失败', e.message); return; }
+    applyAdultNav();
     loadSectionPwdSettings();
     showNotification('隐私设置已保存',
         (anyShown ? '侧栏已显示勾选的入口' : '勾掉的入口已从侧栏隐藏') +
@@ -20879,6 +20871,9 @@ function applyAdultNav() {
     }
 }
 window.isAdultNavHidden = isAdultNavHidden;
+window.addEventListener('storage', e => {
+    if (e.key === 'adultNavHidden' && isAdultNavHidden()) location.reload();
+});
 window.toggleAdultNav = toggleAdultNav;
 
 /* ★ round127 · bug1：解锁后把隐私内容功能栏「显式地」摆到用户眼前 ——
@@ -20922,7 +20917,7 @@ function toggleAdultNav() {
     } else {
         showNotification('已隐藏成人内容入口', '导航入口与搜索结果不再展示隐私内容');
     }
-    try { localStorage.setItem('adultNavHidden', hidden ? '0' : '1'); } catch (e) { /* 忽略 */ }
+    try { localStorage.removeItem('orika_stage_privacy_locked'); localStorage.setItem('adultNavHidden', hidden ? '0' : '1'); } catch (e) { /* 忽略 */ }
     /* 解锁这一下必须让「隐私内容功能栏」同步出现（bug1）：
      * 用户可能早在设置里把六项勾掉过、或把分组折叠过，此时只把 body 类摘掉
      * 仍然是「看得见 AV库/里番库，看不见隐私内容」⇒ 还得进设置手动开。
@@ -21449,7 +21444,7 @@ function deepRescrapeMovie(id) {
 
 // ========== 删除海报 ==========
 async function deletePoster(id) {
-    if (!confirm('确定要删除这张海报吗？删除后将显示无封面状态。')) return;
+    if (!confirm('确定删除作品所在目录中的同名海报和缓存副本？此操作不可恢复。')) return;
     
     try {
         const res = await fetch(`/api/movie/${id}/delete-poster`, { method: 'POST' });
@@ -21573,15 +21568,14 @@ async function doRename(id) {
 
 // ========== 删除文件 ==========
 async function deleteMovie(id) {
-    const movie = currentMovies.find(m => m.id === id);
-    if (!movie) return;
-    
-    if (!confirm(`确定要删除文件「${movie.fileName}」吗？\n\n此操作将从磁盘删除视频文件、NFO 和封面，无法恢复！`)) {
-        return;
-    }
-    
+    const movie = currentDetailMovie?.id === id ? currentDetailMovie : currentMovies.find(m => m.id === id);
+    if (!movie?.filePath) return showNotification('删除失败', '作品路径不可用，请重新打开详情');
+    if (!confirm(`确定从磁盘删除以下作品及同名海报、NFO？\n${movie.hostPath || movie.filePath}\n此操作不可恢复。`)) return;
     try {
-        const res = await fetch(`/api/movie/${id}`, { method: 'DELETE' });
+        const res = await fetch(`/api/movie/${id}`, {
+            method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ expectedPath: movie.filePath })
+        });
         const data = await res.json();
         
         if (data.code === 0) {
@@ -22179,8 +22173,8 @@ function showEditModal(id) {
             </div>
             <div id="editScrapeFoot" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border-color);font-size:12px;color:var(--text-muted);line-height:1.6;">
                 🔍 刮削并填入：按番号去指定源拉数据，只填到这里让你确认，<b>不会直接改库</b>；确认无误再点保存。<br>
-                💾 <b>保存会同步到原文件</b>：按「番号 标题」改写磁盘文件名，并把字段写回同名 NFO（设置里可关闭）。<br>
-                🔄 重新挖掘：重新联网刮削并<b>直接写库</b>（增量补正，已编辑的字段会保留）。
+                💾 <b>保存会同步到原文件</b>：修改标题会同步改名，其他资料写回作品旁的同名 NFO。<br>
+                🔄 重新挖掘：重新联网补充资料并写回同名 NFO，保留已编辑的字段。
             </div>
         </div>
     `;
@@ -22447,36 +22441,21 @@ async function doRenameFromEdit() {
     if (!newName) { setRenameHint('新名不能为空', true); return; }
     const syncTitle = !!(document.getElementById('renameSyncTitle') || {}).checked;
 
-    // ① 先把弹窗里的字段落盘（用户常常是「改了标题顺手改名」，先存下来才不会白改）
-    setRenameHint('正在保存字段…');
+    setRenameHint('正在保存资料并重命名…');
     try {
-        const upd = await fetchJsonWithDbHeal(`/api/movie/update/${editingMovieId}`, {
+        const body = { ...collectEditBody(), newFileStem: newName };
+        if (syncTitle) body.title = newName;
+        const r = await fetchJsonWithDbHeal(`/api/movie/update/${editingMovieId}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(collectEditBody())
+            body: JSON.stringify(body)
         });
-        if (upd && upd.code !== 0) { setRenameHint('保存字段失败：' + ((upd && upd.msg) || ''), true); return; }
+        if (!r || r.code !== 0) { setRenameHint('保存失败：' + (r?.msg || '请重试'), true); return; }
+        showNotification('重命名完成', r.data.disk.newFileName);
     } catch (e) {
-        setRenameHint('保存字段失败：' + e.message, true);
+        setRenameHint('保存失败：' + e.message, true);
         return;
     }
-
-    // ② 执行重命名（默认不同步标题 —— 那会把显示标题整体改成文件名）
-    setRenameHint('正在重命名文件…');
-    let r = null;
-    try {
-        r = await fetchJsonWithDbHeal(`/api/movie/${editingMovieId}/rename`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ newName, updateTitle: syncTitle })
-        });
-    } catch (e) {
-        setRenameHint('重命名失败：' + e.message, true);
-        return;
-    }
-    if (!r || r.code !== 0) { setRenameHint('重命名失败：' + ((r && r.msg) || ''), true); return; }
-
-    showNotification('重命名完成', (r.data && r.data.fileName) || newName);
     closeModal();
     await refreshCurrentList();
 }

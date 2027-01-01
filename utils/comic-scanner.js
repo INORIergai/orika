@@ -101,7 +101,7 @@ const { prettyTitle, cleanStoredTitles } = require('./title-clean');
 
 function readNfoSafe(filePath, ext) {
     try {
-        const nfoPath = filePath.replace(ext, '.nfo');
+        const nfoPath = path.join(path.dirname(filePath), path.parse(filePath).name + '.nfo');
         if (fs.existsSync(nfoPath)) return parseNfo(nfoPath);
     } catch (e) { /* NFO 坏了就当没有 */ }
     return null;
@@ -119,7 +119,7 @@ function cacheLocalCover(filePath, localCover) {
         const dir = cacheSub('posters');
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
         const cachePath = path.join(dir, hash + coverExt);
-        if (!fs.existsSync(cachePath)) fs.copyFileSync(localCover, cachePath);
+        fs.copyFileSync(localCover, cachePath);
         // v6.9.44：存缓存副本的相对路径。旧写法存的是**扫描目录里的原图路径**，
     // 媒体库一挪动/一清理，这条记录就指向不存在的文件。
     return { posterPath: hash + coverExt, localPosterPath: posterRel(hash + coverExt) };
@@ -229,7 +229,7 @@ async function indexComic(filePath) {
                         releaseDate,
                         genres: nfoData?.genres || [],
                         actors: [],
-                        thumb: cov.posterPath
+                        posterPath: localCover ? path.basename(localCover) : ''
                     }, nfoPath);
                 }
             } catch (e) {
@@ -381,15 +381,12 @@ async function enrichComic(filePath, opts) {
         } catch (e) { /* 元数据更新失败不影响封面 */ }
 
         // 网络封面（仅在没有本地封面时）
-        if (!posterPath && webData.cover) {
+        if (!rec.posterLocked && !posterPath && webData.cover) {
             try {
                 const hash = crypto.createHash('md5').update(filePath).digest('hex');
                 const cachePath = path.join(cacheSub('posters'), `${hash}.jpg`);
-                const videoDir = path.dirname(filePath);
-                const baseName = path.basename(filePath, ext);
-                const localCoverPath = path.join(videoDir, `${baseName}-poster.jpg`);
-                await downloadPoster(webData.cover, localCoverPath);
-                if (fs.existsSync(localCoverPath)) fs.copyFileSync(localCoverPath, cachePath);
+                await downloadPoster(webData.cover, cachePath);
+                require('./media-files').savePoster(filePath, fs.readFileSync(cachePath));
                 posterPath = `${hash}.jpg`;
                 db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?')
                     .run(posterPath, `cache/posters/${hash}.jpg`, rec.id);

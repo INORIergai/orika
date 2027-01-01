@@ -68,6 +68,8 @@ function findLocalCover(videoPath) {
         `${stem}.jpg`,
         `${stem}.jpeg`,
         `${stem}.png`,
+        `${stem}.webp`,
+        `${stem}.gif`,
         `${stem}-poster.jpg`,
         `${stem}-fanart.jpg`
     ];
@@ -119,7 +121,7 @@ function isSingleVideoDir(dir, selfPath) {
  * @param {Object} data 影片元数据
  * @param {string} nfoPath 输出 NFO 文件路径
  */
-function generateNfo(data, nfoPath) {
+function buildNfo(data) {
     const escapeXml = (str) => {
         if (!str) return '';
         return String(str)
@@ -180,6 +182,43 @@ ${actorsXml}
 ${genresXml}
 </movie>`;
 
+    return xml;
+}
+
+// 只替换本次编辑的字段，保留外部播放器写入的评分、附件及其他扩展信息。
+function editNfo(nfoPath, data, fields) {
+    const original = fs.existsSync(nfoPath) ? fs.readFileSync(nfoPath, 'utf8') : buildNfo(data);
+    const $ = cheerio.load(original, { xml: true });
+    const root = $.root().children('movie');
+    if (root.length !== 1) throw new Error('无法识别已有 NFO，已保留原文件');
+    const mapping = {
+        title: ['title'], originalTitle: ['originaltitle'], releaseDate: ['release', 'premiered'],
+        overview: ['plot', 'outline'], producer: ['maker', 'studio'], director: ['director'],
+        serial: ['series'], posterPath: ['thumb'], rating: ['userrating'], note: ['note'],
+        watched: ['watched'], favorite: ['favorite']
+    };
+    for (const field of fields) {
+        for (const tag of mapping[field] || []) {
+            const existing = root.children(tag).first();
+            const node = existing.length ? existing : $('<' + tag + '/>').appendTo(root);
+            node.text(String(data[field] ?? ''));
+        }
+        if (field === 'releaseDate') root.children('year').text((data.releaseDate || '').slice(0, 4));
+        if (field === 'serial') root.children('set').children('name').text(data.serial || '');
+        if (field === 'tags') {
+            root.children('genre,tag').remove();
+            for (const label of data.genres) $('<genre/>').text(label).appendTo(root);
+        }
+        if (field === 'actresses') {
+            root.children('actor').remove();
+            for (const name of data.actresses) $('<actor/>').append($('<name/>').text(name)).appendTo(root);
+        }
+    }
+    return $.xml();
+}
+
+function generateNfo(data, nfoPath) {
+    const xml = buildNfo(data);
     const dir = path.dirname(nfoPath);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(nfoPath, xml, 'utf8');
@@ -187,4 +226,4 @@ ${genresXml}
 }
 
 module.exports = { parseNfo, findLocalCover,
-    isSingleVideoDir, generateNfo };
+    isSingleVideoDir, generateNfo, editNfo };

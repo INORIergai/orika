@@ -91,7 +91,7 @@ function findNovelCover(filePath) {
     const dir = path.dirname(filePath);
     const ext = path.extname(filePath);
     const stem = path.basename(filePath, ext);
-    for (const coverExt of ['.jpg', '.jpeg', '.png', '.webp']) {
+    for (const coverExt of ['.jpg', '.jpeg', '.png', '.webp', '.gif', '-poster.jpg']) {
       const p = path.join(dir, stem + coverExt);
       if (fs.existsSync(p)) return p;
     }
@@ -110,7 +110,7 @@ function cacheLocalCover(filePath, localCover) {
     const dir = cacheSub('posters');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const cachePath = path.join(dir, hash + coverExt);
-    if (!fs.existsSync(cachePath)) fs.copyFileSync(localCover, cachePath);
+    fs.copyFileSync(localCover, cachePath);
     // v6.9.44：存缓存副本的相对路径（不再存扫描目录里的原图路径）
     return { posterPath: hash + coverExt, localPosterPath: posterRel(hash + coverExt) };
   } catch (e) {
@@ -143,8 +143,8 @@ async function indexNovel(filePath) {
     else if (prevTitle && prevTitle !== cleanName) title = prevTitle;
     else title = prettyTitle(cleanName);
 
-    const overview = (nfoData && nfoData.plot) || (prev && prev.overview) || '';
-    const releaseDate = (nfoData && nfoData.premiered) || (prev && prev.releaseDate) || '';
+    const overview = (nfoData && nfoData.overview) || (prev && prev.overview) || '';
+    const releaseDate = (nfoData && nfoData.releaseDate) || (prev && prev.releaseDate) || '';
     const genres = (nfoData && nfoData.genres && nfoData.genres.join(', ')) || (prev && prev.genres) || '';
 
     const cov = localCover ? cacheLocalCover(filePath, localCover) : { posterPath: '', localPosterPath: '' };
@@ -213,7 +213,7 @@ async function indexNovel(filePath) {
             releaseDate,
             genres: [],
             actors: [],
-            thumb: cov.posterPath
+            posterPath: localCover ? path.basename(localCover) : ''
           }, nfoPath);
         }
       } catch (e) {
@@ -288,16 +288,13 @@ async function enrichNovel(filePath, opts) {
       });
     } catch (e) { /* 忽略 */ }
 
-    if (!posterPath && webData.cover) {
+    if (!rec.posterLocked && !posterPath && webData.cover) {
       try {
         const hash = crypto.createHash('md5').update(filePath).digest('hex');
         const cachePath = path.join(cacheSub('posters'), `${hash}.jpg`);
-        const videoDir = path.dirname(filePath);
-        const baseName = path.basename(filePath, ext);
-        const localCoverPath = path.join(videoDir, `${baseName}-poster.jpg`);
         const { downloadPoster } = require('./poster-fetcher');
-        await downloadPoster(webData.cover, localCoverPath);
-        if (fs.existsSync(localCoverPath)) fs.copyFileSync(localCoverPath, cachePath);
+        await downloadPoster(webData.cover, cachePath);
+        require('./media-files').savePoster(filePath, fs.readFileSync(cachePath));
         posterPath = `${hash}.jpg`;
         db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?')
           .run(posterPath, `cache/posters/${hash}.jpg`, rec.id);

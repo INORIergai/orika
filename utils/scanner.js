@@ -26,7 +26,8 @@ const {
   titleIsCodeOnly,
   titleLooksBroken
 } = require('./poster-fetcher');
-const { parseNfo, findLocalCover, generateNfo, isSingleVideoDir } = require('./nfo_utils');
+const { parseNfo, findLocalCover, generateNfo } = require('./nfo_utils');
+const { mediaFiles, editFiles, renameFiles, savePoster } = require('./media-files');
 const { extractActressAvatarsFromMoviePage, avatarFileName, AVATAR_DIR } = require('./crawler/actress-avatar');
 const { downloadImage } = require('./crawler/base');
 const config = require('./config');
@@ -227,12 +228,14 @@ async function processSingleFile(filePath, type = 'jav', opts = {}) {
   }
 
   // 2. 优先读取本地NFO元数据
-  const nfoPath = filePath.replace(path.extname(filePath), '.nfo');
+  const nfoPath = path.join(path.dirname(filePath), path.parse(filePath).name + '.nfo');
   const nfoData = parseNfo(nfoPath);
 
   // 3. 优先查找本地封面
   const fileHash = crypto.createHash('md5').update(filePath).digest('hex').substring(0, 12);
   const posterSavePath = path.join(config.posterCacheDir, `${fileHash}.jpg`);
+  const posterLocked = !!existingMovie?.posterLocked;
+  const refreshPoster = forceWeb && !posterLocked;
   let localPoster = findLocalCover(filePath);
   const localCoverRaw = localPoster;   // round37 #5：留底，forceWeb 网络失败时回退
 
@@ -242,7 +245,7 @@ async function processSingleFile(filePath, type = 'jav', opts = {}) {
     try {
       const cacheDir = path.dirname(posterSavePath);
       if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true });
-      if (!forceWeb) fs.copyFileSync(localPoster, posterSavePath);
+      if (!refreshPoster) fs.copyFileSync(localPoster, posterSavePath);
       localPoster = posterSavePath;
     } catch (e) {
       console.log(`封面复制失败: ${fileName}`);
@@ -466,28 +469,18 @@ async function processSingleFile(filePath, type = 'jav', opts = {}) {
   // round37 #5：forceWeb 时网络海报优先 —— 有就下载覆盖（这才是「重新刮削」该有的行为）。
   // 下载成功后必须写回本地 sidecar：否则下次扫描 findLocalCover 又用旧图把缓存还原
   // （「重刮明明成功了、过几天封面又变回去」的隐藏回路就在这）。
-  if ((!localPoster || forceWeb) && movieInfo?.poster_path) {
+  let generated = false;
+  if (!posterLocked && (!localPoster || refreshPoster) && movieInfo?.poster_path) {
     try {
       await downloadPoster(movieInfo.poster_path, posterSavePath);
+      generated = true;
       localPoster = posterSavePath;
-      try {
-        const _dir = path.dirname(filePath);
-        const _stem = path.basename(filePath, path.extname(filePath));
-        // round37 #3：目录级 poster.jpg/folder.jpg 只在单影片目录写，别污染扁平目录
-        const _dirNames = isSingleVideoDir(_dir, filePath)
-          ? [`${_stem}.jpg`, `${_stem}-poster.jpg`, 'poster.jpg', 'folder.jpg']
-          : [`${_stem}.jpg`, `${_stem}-poster.jpg`];
-        for (const name of new Set(_dirNames)) {
-          const sp = path.join(_dir, name);
-          if (fs.existsSync(sp)) fs.copyFileSync(posterSavePath, sp);
-        }
-      } catch (e) { /* 本地目录只读就算了，不影响主流程 */ }
     } catch (e) {
       console.log(`海报下载失败: ${fileName}`);
     }
   }
   // round37 #5：forceWeb 但网络没刮到海报 → 回退本地封面，缓存里不能指向不存在的文件
-  if (forceWeb && localCoverRaw && !fs.existsSync(posterSavePath)) {
+  if (refreshPoster && localCoverRaw && !generated) {
     try {
       fs.copyFileSync(localCoverRaw, posterSavePath);
       localPoster = posterSavePath;
@@ -497,12 +490,24 @@ async function processSingleFile(filePath, type = 'jav', opts = {}) {
   }
 
   // 7. 终极兜底：截取视频帧
-  if (!localPoster) {
+  if (!posterLocked && !localPoster) {
     try {
       await captureVideoThumb(filePath, posterSavePath, meta.duration);
+      generated = true;
       localPoster = posterSavePath;
     } catch (e) {
       console.log(`截图失败: ${fileName}`, e.message);
+    }
+  }
+
+  let diskCover = localCoverRaw;
+  if (generated) {
+    try {
+      diskCover = savePoster(filePath, fs.readFileSync(localPoster));
+    } catch (e) {
+      if (isRescrape) throw e;
+      console.warn('[海报未能写入原目录]', e.message);
+      localPoster = localCoverRaw;
     }
   }
 
@@ -544,12 +549,13 @@ async function processSingleFile(filePath, type = 'jav', opts = {}) {
   const stem = path.basename(filePath, path.extname(filePath));
 
   // 导出 NFO
-  if (exportCfg.enableNfoExport && !nfoData) {
+  if (!isRescrape && exportCfg.enableNfoExport && !nfoData) {
     try {
       const nfoPath = path.join(dir, `${stem}.nfo`);
       if (!fs.existsSync(nfoPath) || exportCfg.overwriteExisting) {
         generateNfo({
           ...record,
+          posterPath: diskCover ? path.basename(diskCover) : '',
           actresses: extra.actress || []
         }, nfoPath);
       }
@@ -561,45 +567,25 @@ async function processSingleFile(filePath, type = 'jav', opts = {}) {
   // 【round48】坏 NFO 覆盖重写：NFO 标题是残片/纯番号，而本次网络刮到了真标题——
   // 不重写的话，下次扫描坏 NFO 又赢回（nfoTitleReal 优先级最高），标题永远锁死。
   const nfoTitleBad = !!nfoData?.title && (titleIsCodeOnly(nfoData.title) || titleLooksBroken(nfoData.title));
-  if (exportCfg.enableNfoExport && nfoData && nfoTitleBad && netTitleReal && movieInfo?.title) {
+  if (!isRescrape && exportCfg.enableNfoExport && nfoData && nfoTitleBad && netTitleReal && movieInfo?.title) {
     try {
       const nfoPath = path.join(dir, `${stem}.nfo`);
-      generateNfo({
-        ...record,
-        actresses: extra.actress || []
-      }, nfoPath);
+      const { editNfo } = require('./nfo_utils');
+      editFiles(null, files => files.write(nfoPath, editNfo(nfoPath, record, ['title'])));
       console.log(`[NFO重写] ${fileName}: 残缺标题「${nfoData.title}」→ 网络真标题`);
     } catch (e) {
       console.log(`[NFO重写失败] ${fileName}:`, e.message);
     }
   }
 
-  // 导出海报
-  if (exportCfg.enablePosterExport && localPoster && !findLocalCover(filePath)) {
-    try {
-      // round37 #3：posterNames 是目录级命名，扁平目录里不导出（同名 stem.jpg 照旧）
-      const posterNames = isSingleVideoDir(dir, filePath)
-        ? (exportCfg.posterNames || ['poster.jpg'])
-        : [];
-      for (const name of posterNames) {
-        const destPath = path.join(dir, name);
-        if (!fs.existsSync(destPath) || exportCfg.overwriteExisting) {
-          fs.copyFileSync(localPoster, destPath);
-        }
-      }
-      // 同时复制一份同名封面（OpenAver 兼容）
-      const sameNamePath = path.join(dir, `${stem}.jpg`);
-      if (!fs.existsSync(sameNamePath) || exportCfg.overwriteExisting) {
-        fs.copyFileSync(localPoster, sameNamePath);
-      }
-    } catch (e) {
-      console.log(`[导出海报失败] ${fileName}:`, e.message);
-    }
-  }
-
   // ===== 使用事务写入：影片+标签+女优原子写入，替代 upsertMovie + updateMovieRelations =====
   const tagList = finalGenres ? finalGenres.split(',').filter(g => g.trim()) : [];
-  const movieId = upsertMovieAndRelations(record, { tags: tagList, actresses: finalActresses });
+  const saveRecord = () => upsertMovieAndRelations(record, { tags: tagList, actresses: finalActresses });
+  const movieId = isRescrape ? editFiles(db, files => {
+    const id = saveRecord();
+    require('./disk-sync').syncOneMovie(id, { renameFile: false }, files);
+    return id;
+  }) : saveRecord();
 
   try {
     recalcHotScore(movieId);
@@ -629,18 +615,15 @@ async function processSingleFile(filePath, type = 'jav', opts = {}) {
 
       const newPath = path.join(path.dirname(filePath), newFileName);
       if (newFileName !== fileName && !fs.existsSync(newPath)) {
-        const oldStem = path.basename(filePath, ext);
-        const newStem = path.basename(newPath, ext);
-        fs.renameSync(filePath, newPath);
-        // 同步 sidecar：NFO / 同名封面 / stem-poster
-        for (const cand of [`${oldStem}.nfo`, `${oldStem}.jpg`, `${oldStem}-poster.jpg`]) {
-          const sp = path.join(path.dirname(filePath), cand);
-          if (fs.existsSync(sp)) {
-            const np = path.join(path.dirname(filePath), newStem + cand.slice(oldStem.length));
-            try { if (!fs.existsSync(np)) fs.renameSync(sp, np); } catch (e) { /* sidecar 改名失败不回滚 */ }
+        editFiles(db, files => {
+          const media = mediaFiles(filePath);
+          renameFiles(files, media, path.parse(newFileName).name);
+          const updated = updateMoviePath.run({ id: movieId, filePath: newPath, fileName: newFileName });
+          if (!updated.changes) throw new Error('作品不存在');
+          if (media.sides.some(side => side.nfo)) {
+            require('./disk-sync').syncOneMovie(movieId, { renameFile: false, fields: [] }, files);
           }
-        }
-        updateMoviePath.run({ id: movieId, filePath: newPath, fileName: newFileName });
+        });
         record.filePath = newPath;
         record.fileName = newFileName;
         console.log(`[自动重命名] ${fileName} → ${newFileName}`);
@@ -1005,7 +988,7 @@ async function processSingleAnimeFile(filePath) {
     // 2. 读取本地 NFO
     let nfoData = null;
     try {
-      const nfoPath = filePath.replace(ext, '.nfo');
+      const nfoPath = path.join(path.dirname(filePath), path.parse(filePath).name + '.nfo');
       if (fs.existsSync(nfoPath)) {
         nfoData = parseNfo(nfoPath);
       }
@@ -1047,6 +1030,7 @@ async function processSingleAnimeFile(filePath) {
     const releaseDate = nfoData?.releaseDate || webData?.releaseDate || '';
 
     // 6. 处理封面
+    const posterLocked = !!getMovieByPath.get(filePath)?.posterLocked;
     let posterPath = undefined;
     let localPosterPath = undefined;
 
@@ -1057,9 +1041,7 @@ async function processSingleAnimeFile(filePath) {
         const cext = path.extname(localCover);
         const cachePath = path.join(cacheSub('posters'), hash + cext);
 
-        if (!fs.existsSync(cachePath)) {
-          fs.copyFileSync(localCover, cachePath);
-        }
+        fs.copyFileSync(localCover, cachePath);
         posterPath = hash + cext;
         // v6.9.44：库里只存「缓存根相对路径」。原来存的是 cacheSub 拼出来的绝对路径，
         // 应用换盘/换位置后，这条记录还指着旧机器的路径。
@@ -1067,40 +1049,30 @@ async function processSingleAnimeFile(filePath) {
       } catch (e) {
         localPosterPath = undefined;
       }
-    } else if (webData?.cover) {
+    } else if (!posterLocked && webData?.cover) {
       // 下载网络封面 - 先保存到视频同目录，再复制到缓存
       try {
         const hash = crypto.createHash('md5').update(filePath).digest('hex');
         const cachePath = path.join(cacheSub('posters'), `${hash}.jpg`);
 
-        // 保存到视频同目录（方便下次扫描直接找到，不用重复刮削）
-        const videoDir = path.dirname(filePath);
-        const baseName = path.basename(filePath, path.extname(filePath));
-        const localCoverPath = path.join(videoDir, `${baseName}-poster.jpg`);
-
-        // 下载到本地视频目录
-        await downloadPoster(webData.cover, localCoverPath);
-
-        // 同时复制一份到缓存目录用于显示
-        if (fs.existsSync(localCoverPath)) {
-          fs.copyFileSync(localCoverPath, cachePath);
-        }
-
+        await downloadPoster(webData.cover, cachePath);
+        savePoster(filePath, fs.readFileSync(cachePath));
         posterPath = `${hash}.jpg`;
         localPosterPath = posterRel(`${hash}.jpg`);
-        console.log(`  ✓ 封面已保存到视频目录: ${baseName}-poster.jpg`);
+
       } catch (e) {
         console.log(`  封面下载失败: ${e.message}`);
       }
     }
 
     // 7. 截图兜底
-    if (!localPosterPath) {
+    if (!posterLocked && !localPosterPath) {
       try {
         const hash = crypto.createHash('md5').update(filePath + '_thumb').digest('hex');
         const cachePath = path.join(cacheSub('posters'), hash + '.jpg');
         await captureVideoThumb(filePath, cachePath, metadata.duration || 0);
         if (fs.existsSync(cachePath)) {
+          savePoster(filePath, fs.readFileSync(cachePath));
           localPosterPath = posterRel(hash + '.jpg');
           posterPath = hash + '.jpg';
         }

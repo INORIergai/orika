@@ -428,12 +428,12 @@
   // ===== v21 右上角私密分区锁（AV/影片 + 里番 上锁隐藏 + A+B=C 物理联动） =====
   const PRIVATE_TYPES = new Set(['jav', 'anime']);
   const privacyLock = {
-    locked: false,
+    locked: true,
     backendProtected: { jav: false, anime: false }
   };
 
   function isPrivateItem(m) {
-    return !!(m && PRIVATE_TYPES.has(String(m.type || '').toLowerCase()));
+    return !!(m && !m._isOnline && PRIVATE_TYPES.has(String(m.type || 'jav').toLowerCase()));
   }
 
   function syncLockHudVisual(animate = false) {
@@ -447,13 +447,18 @@
         btn.classList.add(privacyLock.locked ? 'lock-snap' : 'lock-spring');
       }
     }
-    if (lbl) lbl.textContent = privacyLock.locked ? '已上锁' : '私密锁';
+    if (lbl) lbl.textContent = privacyLock.locked ? '私密空间' : '隐藏私密空间';
   }
 
   function applyPrivacyLock(nextLocked, animate = true) {
     const prev = privacyLock.locked;
     privacyLock.locked = !!nextLocked;
-    localStorage.setItem('orika_stage_privacy_locked', privacyLock.locked ? '1' : '0');
+    if (animate) {
+      localStorage.removeItem('orika_stage_privacy_locked');
+      localStorage.setItem('adultNavHidden', privacyLock.locked ? '1' : '0');
+      // 上锁后重新加载，丢弃推荐、搜索和播放器中的私密内容。
+      if (privacyLock.locked) { location.reload(); return; }
+    }
     syncLockHudVisual(animate);
 
     const lockBtn = $('sectionLockBtn');
@@ -558,24 +563,31 @@
     }
   }
 
+  window.addEventListener('storage', e => {
+    if (e.key === 'adultNavHidden' && e.newValue !== '0') location.reload();
+  });
+
   async function initPrivacyLock() {
+    let ready = false;
     try {
       const r = await fetch('/api/auth/sections').then(x => x.json()).catch(() => null);
-      const sec = (r && r.code === 0 && r.data && r.data.sections) || {};
+      const sec = r?.code === 0 && r.data?.sections;
+      ready = !!sec;
       privacyLock.backendProtected.jav = !!sec.jav;
       privacyLock.backendProtected.anime = !!sec.anime;
     } catch (_) {}
-    const saved = localStorage.getItem('orika_stage_privacy_locked');
-    const shouldLock = saved === '1' || (saved === null && (privacyLock.backendProtected.jav || privacyLock.backendProtected.anime));
-    applyPrivacyLock(shouldLock, false);
+    const enabled = localStorage.getItem('adultNavHidden') === '0'
+      && localStorage.getItem('orika_stage_privacy_locked') !== '1';
+    applyPrivacyLock(!ready || !enabled || privacyLock.backendProtected.jav || privacyLock.backendProtected.anime, false);
 
     if ($('sectionLockBtn')) {
       $('sectionLockBtn').onclick = () => {
+        if (!ready) return toast('无法读取分区设置，请刷新后重试');
         if (!privacyLock.locked) {
           applyPrivacyLock(true, true);
         } else if (privacyLock.backendProtected.jav || privacyLock.backendProtected.anime) {
           openVaultUnlockModal();
-        } else {
+        } else if (confirm('开启私密空间？剧场和原版工作台将显示私密分区，随时可以再次隐藏。')) {
           applyPrivacyLock(false, true);
         }
       };
@@ -948,7 +960,7 @@
       }
 
       state.isOnlineShowcase = false;
-      state.total = privacyLock.locked ? list.length : Number(d.total || list.length);
+      state.total = Number(d.total ?? list.length);
       state.items = append ? state.items.concat(list) : list;
       if (!append) state.activeIdx = 0;
       if (!state.similarMode && !state.continueMode && !state.smartRailMode && $('stripLabel')) {
@@ -1564,7 +1576,7 @@
     }
 
     // 并行开始拉取相似推荐数据，与物理飞行无缝重合
-    const dataPromise = fetch(`/api/recommend/similar/${m.id}?limit=14`)
+    const dataPromise = fetch(`/api/recommend/similar/${m.id}?limit=14${privacyLock.locked ? '&privacy=exclude' : ''}`)
       .then(r => r.json())
       .then(d => (d.code === 0 && Array.isArray(d.data)) ? d.data : [])
       .catch(() => []);
@@ -1663,6 +1675,14 @@
 
       btn.addEventListener('click', async e => {
         e.stopPropagation();
+        try {
+          const response = await fetch(`/api/movie/rating/${movie.id}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rating: val })
+          });
+          const result = await response.json();
+          if (result.code !== 0) return toast(result.msg || '评分保存失败');
+        } catch (_) { return toast('评分保存失败'); }
         savedVal = val;
         movie.rating = val;
 
@@ -1705,14 +1725,6 @@
           toast(`已评定：${RATE_TEXT[val]}`);
         }
 
-        // 4. 持久化写入真实 SQLite 数据库
-        try {
-          await fetch(`/api/movie/rating/${movie.id}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ rating: val })
-          });
-        } catch (_) {}
       });
     });
 
@@ -1725,7 +1737,15 @@
 
   // ===== 收藏「帅气一投 · 稳稳入框」 =====
   async function triggerFavoriteWithArc(movie, btnEl) {
-    const willLike = !movie.favorite;
+    let willLike;
+    btnEl.disabled = true;
+    try {
+      const r = await fetch(`/api/movie/favorite/${movie.id}`, { method: 'POST' });
+      const d = await r.json();
+      if (d.code !== 0) return toast(d.msg || '收藏保存失败');
+      willLike = !!d.data.favorite;
+    } catch (_) { return toast('收藏保存失败'); }
+    finally { btnEl.disabled = false; }
     const box = $('stagePosterBox');
 
     if (willLike) {
@@ -1743,16 +1763,10 @@
       if (badge) badge.classList.remove('show');
     }
 
-    try {
-      const r = await fetch(`/api/movie/favorite/${movie.id}`, { method: 'POST' });
-      const d = await r.json();
-      if (d.code === 0) {
-        movie.favorite = willLike ? 1 : 0;
-        btnEl.classList.toggle('liked', !!movie.favorite);
-        btnEl.textContent = movie.favorite ? '♥ 已收藏' : '♡ 收藏';
-        toast(movie.favorite ? '♥ 已投入典藏' : '已取消收藏');
-      }
-    } catch (_) {}
+    movie.favorite = willLike ? 1 : 0;
+    btnEl.classList.toggle('liked', willLike);
+    btnEl.textContent = willLike ? '♥ 已收藏' : '♡ 收藏';
+    toast(willLike ? '♥ 已投入典藏' : '已取消收藏');
   }
 
   // ===== 立即播放：A + B = C 因果联动动效（按钮 A 发射 → 命中海报 B 发生物理反应 → B 变身为播放器 C） =====
@@ -1972,7 +1986,7 @@
     const url = kind === 'guess' ? '/api/recommend/guess?limit=24' : '/api/recommend/hot?limit=24';
     const label = kind === 'guess' ? '✦ 猜你喜欢 · 智能口味推荐轨' : '🔥 热门榜 · 全库热度精选轨';
     try {
-      const r = await fetch(url);
+      const r = await fetch(url + (privacyLock.locked ? '&privacy=exclude' : ''));
       const d = await r.json();
       const list = (d.code === 0 && Array.isArray(d.data)) ? d.data : (d.data && Array.isArray(d.data.items) ? d.data.items : []);
       if (!list.length) { toast('该推荐轨暂无数据'); return; }
@@ -2096,7 +2110,7 @@
     if (state.similarMode || state.continueMode || state.smartRailMode) {
       const list = getActiveRailSource();
       const chosen = list[idx];
-      if (!chosen) return;
+      if (!chosen || (privacyLock.locked && isPrivateItem(chosen))) return;
       const existIdx = state.items.findIndex(x => x.id === chosen.id);
       if (existIdx >= 0) state.activeIdx = existIdx;
       else { state.items.unshift(chosen); state.activeIdx = 0; }
@@ -2429,8 +2443,13 @@
   }
 
   // ===== 播放器与其余动作 =====
+  let progressWrite = Promise.resolve();
   async function playMovie(m) {
+    if (!m.filePath || (privacyLock.locked && isPrivateItem(m))) return;
     const video = $('stageVideo');
+    stopPlayback(video);
+    const session = {};
+    video._session = session;
     $('playerTitle').textContent = m.title || m.fileName;
     video.src = `/api/movie/stream?path=${encodeURIComponent(m.filePath)}`;
     video.playbackRate = state.playbackRate || 1;
@@ -2438,44 +2457,57 @@
     $('playerOverlay').classList.add('open');
 
     fetch(`/api/movie/play/${m.id}`, { method: 'POST' }).catch(() => {});
+    await progressWrite;
+    if (video._session !== session) return;
+    let position = 0;
     try {
       const pr = await fetch(`/api/movie/progress/${m.id}`);
       const pd = await pr.json();
-      if (pd.code === 0 && pd.data && pd.data.position > 5) {
-        video.addEventListener('loadedmetadata', () => {
-          if (pd.data.position < video.duration - 10) video.currentTime = pd.data.position;
-        }, { once: true });
-      }
+      if (pd.code === 0 && pd.data) position = Number(pd.data.position);
     } catch (_) {}
-
-    video.play().catch(() => {});
-    clearInterval(video._timer);
-    video._movieId = m.id;
-    video._timer = setInterval(() => saveProgress(video), 6000);
+    if (video._session !== session) return;
+    const start = () => {
+      if (video._session !== session) return;
+      video.onloadedmetadata = null;
+      if (position > 0 && position < video.duration * 0.95) video.currentTime = position;
+      video._movieId = m.id;
+      video._timer = setInterval(() => { if (!video.paused) saveProgress(video); }, 6000);
+      video.play().catch(() => {});
+    };
+    if (video.readyState >= 1) start();
+    else video.onloadedmetadata = start;
   }
 
   function saveProgress(video) {
-    if (!video._movieId || !video.duration || video.paused) return;
-    const pos = Math.floor(video.currentTime);
-    const dur = Math.floor(video.duration);
-    if (dur <= 0) return;
-    state.progressMap[video._movieId] = Math.min(100, Math.round((pos / dur) * 100));
-    fetch(`/api/movie/progress/${video._movieId}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ position: pos, duration: dur })
-    }).catch(() => {});
+    const id = video._movieId;
+    const position = video.currentTime, duration = video.duration;
+    if (!id || !Number.isFinite(duration) || duration <= 0 || !position) return;
+    if (position >= duration * 0.95) delete state.progressMap[id];
+    else state.progressMap[id] = Math.max(1, Math.round(position / duration * 100));
+    progressWrite = progressWrite.then(async () => {
+      const response = await fetch(`/api/movie/progress/${id}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ position, duration })
+      });
+      if ((await response.json()).code !== 0) throw new Error();
+    }).catch(() => toast('播放进度保存失败'));
+  }
+
+  function stopPlayback(video) {
+    saveProgress(video);
+    clearInterval(video._timer);
+    video._movieId = video._session = video.onloadedmetadata = null;
+    video.pause();
   }
 
   function closePlayer() {
     const video = $('stageVideo');
-    saveProgress(video);
-    clearInterval(video._timer);
-    video.pause();
+    stopPlayback(video);
     video.removeAttribute('src');
     video.load();
     $('playerOverlay').classList.remove('open');
     renderHero();
+    renderFilmstrip();
   }
 
   // PotPlayer 外放：A 发射外放束 ↗ → 命中海报 B → 海报实体分身带双层声波环向右上方屏幕外加速弹射出屏！
@@ -2600,6 +2632,7 @@
     getItems: () => state.items,
     getCurrentMovie: () => state.items[state.activeIdx] || null,
     isPrivacyLocked: () => privacyLock.locked,
+    visibleMovies: list => privacyLock.locked ? list.filter(m => !isPrivateItem(m)) : list,
     refreshHero: () => renderHero(),
     reloadLibrary: () => loadLibrary(false),
     switchMode,
@@ -2621,7 +2654,7 @@
       if (inp) { inp.value = q; doSearch(q); }
     },
     focusMovieFromToy(chosen, autoPlay = false) {
-      if (!chosen) return;
+      if (!chosen || (privacyLock.locked && isPrivateItem(chosen))) return;
       const existIdx = state.items.findIndex(x => x.id === chosen.id);
       if (existIdx >= 0) state.activeIdx = existIdx;
       else { state.items.unshift(chosen); state.activeIdx = 0; }
@@ -2734,7 +2767,7 @@
       el.onmouseenter = () => setSearchFocus(Number(el.dataset.i));
       el.onclick = () => {
         const chosen = list[Number(el.dataset.i)];
-        if (!chosen) return;
+        if (!chosen || (privacyLock.locked && isPrivateItem(chosen))) return;
         const existIdx = state.items.findIndex(x => x.id === chosen.id);
         if (existIdx >= 0) state.activeIdx = existIdx;
         else { state.items.unshift(chosen); state.activeIdx = 0; }
@@ -2761,7 +2794,7 @@
         const r = await fetch('/api/ai/semantic-search', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: q.trim(), limit: 20 })
+          body: JSON.stringify({ q: q.trim(), privacy: privacyLock.locked ? 'exclude' : '', limit: 20 })
         });
         d = await r.json();
       } else {

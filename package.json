@@ -1,7 +1,7 @@
 {
   "name": "local-movie-library",
-  "version": "7.0.4",
-  "description": "本地影片媒体库管理系统",
+  "version": "7.0.5",
+  "description": "ORIKA · 私人媒体中心",
   "main": "server.js",
   "dependencies": {
     "@langchain/core": "^1.2.17",

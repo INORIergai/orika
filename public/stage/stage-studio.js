@@ -139,7 +139,7 @@
     try {
       const r = await fetch(`/api/movie/added-timeline?days=${radarState.days}&limit=90`);
       const d = await r.json();
-      const raw = d.code === 0 ? (Array.isArray(d.data) ? d.data : (d.data && Array.isArray(d.data.items) ? d.data.items : [])) : [];
+      const raw = S.visibleMovies(d.code === 0 ? (Array.isArray(d.data) ? d.data : (d.data && Array.isArray(d.data.items) ? d.data.items : [])) : []);
 
       const rangeBar = `
         <div class="radar-subfilters">

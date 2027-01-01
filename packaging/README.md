@@ -249,7 +249,7 @@ CODEBUDDY_SAFE_DELETE_BULK_THRESHOLD=999999 python _r25-refresh-unpacked.py --ap
 
 ## 发布到 GitHub（维护者用）
 
-仓库：`https://github.com/INORIergai/local-acgn-app`（公开）。仓库内容来自 `publish/`，
+仓库：`https://github.com/INORIergai/orika`（公开）。仓库内容来自 `git/`，
 Release 附件来自 `dist/` 里的 exe。
 
 ```bash

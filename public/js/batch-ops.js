@@ -374,24 +374,16 @@
     /* ---------------- 批量移出 ---------------- */
     function openRemoveDialog() {
         var ids = Array.from(selected());
-        if (!ids.length) { notify('还没选东西', '先勾选要移出的条目'); return; }
+        if (!ids.length) { notify('还没选东西', '先勾选要删除的作品'); return; }
         openDialog({
-            title: '批量移出媒体库',
-            body: '<div class="cbd-hint">即将从库中移出 <b>' + ids.length + '</b> 条。</div>' +
-                '<ul class="cbd-list">' +
-                '<li><b>只移出记录</b>：本地文件、封面缓存都保留 —— 推荐。</li>' +
-                '<li><b>连本地文件一起删</b>：视频、NFO、同名封面都会从磁盘删除，不可恢复。</li>' +
-                '</ul><div class="cbd-warn">⚠ 无论哪种方式，库里的进度、收藏、标签关联都会一并清除。</div>',
+            title: '从磁盘删除作品',
+            body: '<div class="cbd-warn">将永久删除所选 ' + ids.length + ' 部作品的原文件、同名海报和 NFO，以及对应的收藏和进度。此操作不可恢复。</div>',
             actions: [
                 {
-                    label: '只移出记录（保留文件）', cls: 'btn',
-                    onClick: function () { runBatch('remove', { deleteFiles: false }); }
-                },
-                {
-                    label: '连文件一起删除', cls: 'btn-danger',
+                    label: '从磁盘删除', cls: 'btn-danger',
                     onClick: function () {
-                        if (!window.confirm('真的要连本地文件一起删吗？这一步不可恢复。')) return false;
-                        runBatch('remove', { deleteFiles: true });
+                        if (!window.confirm('确定永久删除所选作品和关联文件？')) return false;
+                        runBatch('remove', { ids: ids, deleteFiles: true });
                     }
                 },
                 { label: '取消', cls: 'btn-secondary' }

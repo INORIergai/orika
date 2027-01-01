@@ -10,9 +10,9 @@ import urllib.error
 import subprocess
 
 OWNER = 'INORIergai'
-REPO = 'local-acgn-app'
-VER = '7.0.4'
-TAG = 'v7.0.4'
+REPO = 'orika'
+VER = '7.0.5'
+TAG = 'v7.0.5'
 # 按脚本位置推导（round24）：与 _r23-publish.py 同理，不写死开发机绝对路径。
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, '..'))
@@ -90,7 +90,15 @@ def asset_path(name, subs):
     return None
 GIT = os.environ.get('GIT_EXE') or 'C:/Program Files/Git/cmd/git.EXE'
 
-BODY = """本地优先的私人媒体库：AV / 里番 / 影视 / 动漫 / 漫画 / 小说 / 网文 七库合一。数据全部留在本机。
+BODY = """ORIKA · 私人媒体中心
+
+## v7.0.5 · 本地文件、隐私与续播
+
+- 删除文件会删除原文件、同名 NFO 和同名封面。执行前请确认路径，删除不可恢复。
+- 编辑和改名会同步到媒体目录，上传与生成的海报保存在作品旁边。
+- 默认隐藏私密分区，修复上锁分页、随机选片和暂停后继续播放。
+- 支持检查渲染状态和恢复硬件加速，改进小说封面候选筛选。
+- 本版包含桌面主程序更新，请使用完整安装版或便携版。
 
 ## v7.0.4 · 封面搜索三处加固
 
@@ -855,8 +863,8 @@ else:
     print('创建 release %s ...' % TAG)
     s, rel = api('POST', '/repos/%s/%s/releases' % (OWNER, REPO), {
         'tag_name': TAG,
-        'target_commitish': 'android-native-v5-handoff',
-        'name': 'ORIKA %s · 本地 ACGN 典藏库' % TAG,
+        'target_commitish': 'main',
+        'name': 'ORIKA %s · 私人媒体中心' % TAG,
         'body': BODY,
         'draft': False,
         'prerelease': False,

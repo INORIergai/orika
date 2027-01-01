@@ -198,7 +198,7 @@
     } catch (_) {}
 
     const pl = detail || cachedPlaylists.find(x => x.id === focusedPlId) || cachedPlaylists[0];
-    const movies = Array.isArray(pl.movies) ? pl.movies : [];
+    const movies = Array.isArray(pl.movies) ? api.visibleMovies(pl.movies) : [];
     const covers = movies.slice(0, 3);
 
     wrap.innerHTML = `
@@ -357,13 +357,13 @@
     try {
       const [ovRes, stRes, tagRes, actRes, recentRes, yearRes, prodRes, fmtRes] = await Promise.all([
         fetch('/api/stats/overview').then(r => r.json()).catch(() => ({})),
-        fetch('/api/stats/story').then(r => r.json()).catch(() => ({})),
-        fetch('/api/stats/top-tags?limit=16').then(r => r.json()).catch(() => ({})),
-        fetch('/api/stats/top-actresses?limit=10').then(r => r.json()).catch(() => ({})),
+        api.isPrivacyLocked() ? {} : fetch('/api/stats/story').then(r => r.json()).catch(() => ({})),
+        api.isPrivacyLocked() ? {} : fetch('/api/stats/top-tags?limit=16').then(r => r.json()).catch(() => ({})),
+        api.isPrivacyLocked() ? {} : fetch('/api/stats/top-actresses?limit=10').then(r => r.json()).catch(() => ({})),
         // 关键修复：直接查 sort=lastplay 的完整 movies 记录，保证 100% 带完整 posterPath/localPosterPath/filePath！
-        fetch('/api/movie?type=all&sort=lastplay&page=1&pageSize=10').then(r => r.json()).catch(() => ({})),
+        fetch('/api/movie?type=all&sort=lastplay&page=1&pageSize=10' + (api.isPrivacyLocked() ? '&privacy=exclude' : '')).then(r => r.json()).catch(() => ({})),
         fetch('/api/stats/by-year').then(r => r.json()).catch(() => ({})),
-        fetch('/api/stats/by-producer').then(r => r.json()).catch(() => ({})),
+        api.isPrivacyLocked() ? {} : fetch('/api/stats/by-producer').then(r => r.json()).catch(() => ({})),
         fetch('/api/stats/by-format').then(r => r.json()).catch(() => ({}))
       ]);
 

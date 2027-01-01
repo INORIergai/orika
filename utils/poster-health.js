@@ -534,8 +534,15 @@ async function repairOne(db, movie, opt) {
     const rel = 'cache/posters/' + outName;
     // ⚠️ posterPath 更新会走 movies 表 UPDATE，但该表的 FTS 触发器带 WHEN 只管
     //    title/cleanName/overview，posterPath 不在其列 ⇒ 不会触发索引重建。
-    db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ?, posterHealth = ?, posterHealthReason = ?, posterHealthAt = ? WHERE id = ?')
-        .run(outName, rel, best.h.level, best.h.reason, Date.now(), movie.id);
+    try {
+        require('./media-files').savePoster(movie.filePath, fs.readFileSync(outPath), db, () => {
+            db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ?, posterHealth = ?, posterHealthReason = ?, posterHealthAt = ? WHERE id = ?')
+                .run(outName, rel, best.h.level, best.h.reason, Date.now(), movie.id);
+        });
+    } catch (e) {
+        retirePoster([outName], '');
+        return { ok: false, strategy: 'save-fail', reason: e.message, detail: { tried } };
+    }
 
     // 换完立刻回收上一张（引用安全：别人还在用就不删）
     try { retirePoster([movie.posterPath, movie.localPosterPath], outName); } catch (e) { }

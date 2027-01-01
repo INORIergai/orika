@@ -23,6 +23,16 @@ router.get('/status', async (req, res) => {
     }
 });
 
+function applyTranslation(movie, result, renameFile = true) {
+    const { db } = require('../utils/db');
+    return require('../utils/media-files').editFiles(db, files => {
+        const updated = db.prepare('UPDATE movies SET title = ?, overview = ? WHERE id = ? AND filePath = ?')
+            .run(result.title, result.overview, movie.id, movie.filePath);
+        if (!updated.changes) throw new Error('作品已移动或删除');
+        return require('../utils/disk-sync').syncOneMovie(movie.id, { renameFile, fields: ['title', 'overview'] }, files);
+    });
+}
+
 // 翻译影片信息
 router.post('/translate/:id', async (req, res) => {
     try {
@@ -31,14 +41,7 @@ router.post('/translate/:id', async (req, res) => {
         
         const result = await translateMovie(movie);
         
-        // 更新数据库
-        const db = require('../utils/db').db;
-        const updateStmt = db.prepare('UPDATE movies SET title = ?, overview = ? WHERE id = ?');
-        updateStmt.run(result.title, result.overview, movie.id);
-        // ★ round132：翻译改了标题就得落到原文件（改名 + NFO），否则下次扫描按文件名推回去
-        let disk = null;
-        try { disk = await require('../utils/disk-sync').syncOneMovie(movie.id); } catch (e) { disk = { ok: false, error: e.message }; }
-
+        const disk = applyTranslation(movie, result);
         res.json({ code: 0, data: Object.assign({}, result, { disk }) });
     } catch (e) {
         res.json({ code: -1, msg: e.message });
@@ -864,8 +867,6 @@ router.post('/translate-all', async (req, res) => {
         // 后台执行
         (async () => {
             const movies = getAllMovies.all();
-            const db = require('../utils/db').db;
-            const updateStmt = db.prepare('UPDATE movies SET title = ?, overview = ? WHERE id = ?');
             
             for (const movie of movies) {
                 try {
@@ -876,11 +877,7 @@ router.post('/translate-all', async (req, res) => {
                     if (!hasJapanese) continue;
                     
                     const result = await translateMovie(movie);
-                    updateStmt.run(result.title, result.overview, movie.id);
-                    // ★ round132：批量翻译只写 NFO，不批量改文件名 ——
-                    //   一次动几百上千个磁盘文件的风险远大于收益；NFO 里存了真标题，
-                    //   后续扫描（NFO 优先）不会再把手改/翻译后的标题冲回去。
-                    try { await require('../utils/disk-sync').syncOneMovie(movie.id, { renameFile: false }); } catch (e) { }
+                    applyTranslation(movie, result, false); // 批量翻译写同名 NFO，保留原文件名。
                     console.log(`[AI翻译] ${movie.fileName}: 完成`);
                     
                     // 避免请求太快
@@ -1297,11 +1294,7 @@ async function runAgentTool(toolName, toolArgs) {
                 if (movie) {
                     const { translateMovie } = require('../utils/ai-service');
                     const transResult = await translateMovie(movie);
-                    const db = require('../utils/db').db;
-                    const updateStmt = db.prepare('UPDATE movies SET title = ?, overview = ? WHERE id = ?');
-                    updateStmt.run(transResult.title, transResult.overview, movie.id);
-                    // ★ round132：AI 改了标题，同样要落回原文件
-                    try { await require('../utils/disk-sync').syncOneMovie(movie.id); } catch (e) { }
+                    applyTranslation(movie, transResult);
                     result = { success: true, ...transResult };
                 }
                 break;

@@ -194,10 +194,67 @@ async function migrateRuntimeCacheAsync() {
  * 数据目录下的 .software-render 文件。
  */
 const GPU_FLAG = path.join(DATA_ROOT, '.software-render');
-if (process.env.CV_SOFTWARE_RENDER === '1' || fs.existsSync(GPU_FLAG)) {
+
+/* ★ v7.0.5 · 软件渲染「租约」模型 —— 修掉单向阀门
+ *
+ * 老逻辑：只要 .software-render 存在，就**永远**走软件渲染，没有任何自动恢复路径。
+ * 后果在真实使用里非常致命：
+ *   · 用户某次深夜 GPU 崩溃（2026-10-08 / 12-12 / 12-21，间隔两个月才复发一次）
+ *     → 标记落盘 → **之后每一次启动都静默走软渲染**，直到用户手工删文件。
+ *   · 软渲染下全屏毛玻璃 = 每帧全屏软光栅，round90 实测弹窗内 144.7ms/帧（≈7FPS）。
+ *     用户看到的现象就是「动画加载不出来、整个应用巨卡」，而界面毫无提示。
+ *   · 机器明明有 RTX 5070 Ti，却一直在用 CPU 画 —— 排查成本极高。
+ *
+ * 新逻辑：标记带「过期时间」，到期后**自动试探恢复**硬件加速。
+ *   · 标记存在且未过期 → 本次启动仍走软渲染（保守，不冒险再崩）。
+ *   · 标记存在但已过期（默认 7 天）→ 本次启动**尝试**硬件加速；
+ *     如果这次又崩，崩溃处理器会立刻把标记重新写上并刷新过期时间，退回软渲染。
+ *   · 于是「偶发一次崩溃」不再等于「永久降级」，而是「降级 7 天后自动试一次」。
+ *
+ * 过期时间从标记文件里读（第一行 ISO 时间戳），老格式没有就按「写入文件 mtime」兜底。
+ * 用户手动删掉标记即刻恢复硬件加速，不必等过期。 */
+const GPU_FLAG_LEASE_MS = 7 * 24 * 60 * 60 * 1000;   // 降级租约：7 天后自动试探恢复
+
+/** 读降级标记的写入时刻；读不到就返回 null（= 没有标记） */
+function gpuFlagWrittenAt() {
+    try {
+        if (!fs.existsSync(GPU_FLAG)) return null;
+        const raw = fs.readFileSync(GPU_FLAG, 'utf8');
+        // 新格式：首行带 ISO 时间戳，如「GPU 进程连续崩溃 3 次（2026-12-20T16:05:24.203Z）。」
+        const m = raw.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/);
+        if (m) {
+            const t = Date.parse(m[0]);
+            if (Number.isFinite(t)) return t;
+        }
+        // 老格式没有时间戳 → 用文件 mtime 兜底
+        return fs.statSync(GPU_FLAG).mtimeMs;
+    } catch (e) {
+        return null;
+    }
+}
+
+const gpuFlagAt = gpuFlagWrittenAt();
+const gpuFlagExpired = gpuFlagAt !== null && (Date.now() - gpuFlagAt) > GPU_FLAG_LEASE_MS;
+// 本次启动处于「试探硬件加速」状态：万一又崩，崩溃处理器负责重新落标记
+let gpuRecoveryTrial = false;
+
+const forcedSoftware = process.env.CV_SOFTWARE_RENDER === '1';
+if (forcedSoftware) {
     app.disableHardwareAcceleration();
-    blog('已禁用硬件加速（software-render 标记或 CV_SOFTWARE_RENDER=1）');
+    blog('已禁用硬件加速（CV_SOFTWARE_RENDER=1 强制开启）');
+} else if (gpuFlagAt === null) {
+    // 无标记：正常硬件加速
+} else if (gpuFlagExpired) {
+    // 标记已过期 → 本次自动试探恢复硬件加速
+    gpuRecoveryTrial = true;
+    blog('software-render 标记已过期 → 本次自动试探恢复硬件加速（若再次崩溃会自动重新降级）');
 } else {
+    app.disableHardwareAcceleration();
+    const days = Math.floor((Date.now() - gpuFlagAt) / 86400000);
+    blog(`已禁用硬件加速（software-render 标记生效中，已降级 ${days} 天，${Math.ceil((GPU_FLAG_LEASE_MS - (Date.now() - gpuFlagAt)) / 86400000)} 天后自动尝试恢复）`);
+}
+
+if (!forcedSoftware && (gpuFlagAt === null || gpuRecoveryTrial)) {
     // CPU/GPU 加速与内存瘦身优化：启用硬件光栅化与显存零拷贝，大幅降低主线程内存拷贝开销
     app.commandLine.appendSwitch('enable-gpu-rasterization');
     app.commandLine.appendSwitch('enable-zero-copy');
@@ -614,11 +671,35 @@ function startSwitchPolling() {
 
 function buildTrayMenu() {
     const visible = !!(win && !win.isDestroyed() && win.isVisible());
+    /* ★ v7.0.5：把「当前是不是在软渲染」摆到托盘菜单第一行。
+     * 之前这个状态只写在一个用户根本不知道在哪的文件里（.software-render），
+     * 界面也没有任何提示 —— 用户只能表现为「应用突然变得巨卡、动画出不来」，
+     * 排查成本极高（round90 记录：2026-10-08 / 12-12 / 12-21 三次复发）。 */
+    const softRendered = !app.isHardwareAccelerationEnabled();
+    const gpuStatusItem = softRendered
+        ? { label: '软件渲染', enabled: false }
+        : { label: '✓ 硬件加速已启用', enabled: false };
     return Menu.buildFromTemplate([
         {
             label: visible ? '隐藏主窗口' : '显示主窗口',
             click: () => toggleMainWindow(),
         },
+        { type: 'separator' },
+        gpuStatusItem,
+        ...(softRendered && !forcedSoftware ? [{
+            label: '恢复硬件加速（重启应用）',
+            click: () => {
+                try {
+                    if (fs.existsSync(GPU_FLAG)) fs.unlinkSync(GPU_FLAG);
+                } catch (e) { /* 忽略 */ }
+                try {
+                    killServer();
+                    app.releaseSingleInstanceLock();
+                    app.relaunch({ args: process.argv.slice(1) });
+                    app.exit(0);
+                } catch (e) { /* 忽略 */ }
+            },
+        }] : []),
         { type: 'separator' },
         {
             label: '打开数据文件夹',
@@ -636,7 +717,7 @@ function buildTrayMenu() {
         },
         { type: 'separator' },
         {
-            label: '退出 Cinema Vault',
+            label: '退出 ORIKA',
             click: () => {
                 quitting = true;
                 app.quit();
@@ -663,7 +744,7 @@ function createTray() {
             if (process.platform === 'win32') icon = icon.resize({ width: 16, height: 16 });
         }
         tray = new Tray(icon);
-        tray.setToolTip('Cinema Vault');
+        tray.setToolTip('ORIKA');
         tray.setContextMenu(buildTrayMenu());
         tray.on('click', () => toggleMainWindow());
         tray.on('double-click', () => showMainWindow());
@@ -682,7 +763,7 @@ function maybeShowTrayHint() {
     trayHintShown = true;
     try {
         tray.displayBalloon({
-            title: 'Cinema Vault 仍在运行',
+            title: 'ORIKA 仍在运行',
             content: '已最小化到系统托盘。点击托盘图标可恢复窗口，右键可选择「退出」。',
         });
     } catch (e) { /* 系统不支持气泡时忽略 */ }
@@ -1903,12 +1984,13 @@ function createWindow() {
         } catch (e) {
             try { win.webContents.reload(); } catch (e2) { /* 忽略 */ }
         }
-        if (unresponsiveCount >= 2 && !fs.existsSync(GPU_FLAG)) {
+        if (unresponsiveCount >= 2) {
             try {
                 fs.writeFileSync(GPU_FLAG,
                     `渲染进程反复无响应 ${unresponsiveCount} 次（${new Date().toISOString()}）。\n` +
-                    '已自动切换为软件渲染。删除本文件即可恢复硬件加速。\n');
-                blog('反复无响应 → 写入 software-render 标记，下次启动走软件渲染');
+                    '已自动切换为软件渲染。删除本文件即可恢复硬件加速。\n' +
+                    `（降级租约 ${Math.round(GPU_FLAG_LEASE_MS / 86400000)} 天，到期后应用会自动再试一次硬件加速。）\n`);
+                blog('反复无响应 → 写入 software-render 标记，下次启动走软件渲染（租约已刷新）');
             } catch (e2) { /* 忽略 */ }
             dialog.showMessageBox(win, {
                 type: 'warning',
@@ -2015,7 +2097,11 @@ function createWindow() {
      * 这里给每个页面注入 data-software-render 标记：
      *   · perf-round89.css 据此一键全灭 backdrop-filter（软渲染下 blur = 灾难）
      *   · 顺便用前端 notify 弹一条一次性提示，告诉用户发生了什么、怎么恢复 */
-    if (process.env.CV_SOFTWARE_RENDER === '1' || fs.existsSync(GPU_FLAG)) {
+    /* ★ v7.0.5：判据改成「本次运行是否真的在软渲染」，不能再看标记文件是否存在。
+     * 租约到期进入「自动试探恢复」时，标记文件仍然在，但硬件加速已经开着了 ——
+     * 老判据会给页面注入 data-software-render="1"，既误杀全部 backdrop-filter
+     * （动画/毛玻璃看起来像没加载出来），又弹一条「当前为软件渲染模式」的假提示。 */
+    if (!app.isHardwareAccelerationEnabled()) {
         win.webContents.on('dom-ready', () => {
             try {
                 win.webContents.executeJavaScript(
@@ -2100,8 +2186,8 @@ function buildMenu(getAuth) {
                     label: '关于',
                     click: () => dialog.showMessageBox(win, {
                         type: 'info',
-                        title: '关于 Cinema Vault',
-                        message: 'Cinema Vault · 本地媒体库',
+                        title: '关于 ORIKA',
+                        message: 'ORIKA · 私人媒体中心',
                         detail: `版本 ${app.getVersion()}\n数据目录：${DATA_ROOT}\n运行目录：${RUNTIME}`,
                     }),
                 },
@@ -2250,7 +2336,7 @@ if (!app.requestSingleInstanceLock()) {
             if (firstRun && !START_HIDDEN) {
                 dialog.showMessageBox(win, {
                     type: 'info',
-                    title: '欢迎使用 Cinema Vault',
+                    title: '欢迎使用 ORIKA',
                     message: '首次启动已完成初始化',
                     detail:
                         '默认不设密码，直接就能用。建议先做两件事：\n\n' +
@@ -2312,11 +2398,17 @@ if (!app.requestSingleInstanceLock()) {
     app.on('child-process-gone', (e, d) => {
         blog('事件 child-process-gone ' + JSON.stringify(d));
         if (!d || d.reason !== 'crashed' || degrading) return;
-        gpuCrashes += 1;
+        /* ★ v7.0.5：只把 **GPU 进程** 的崩溃计入降级计数。
+         * 老的写法是「任何子进程崩溃都算」，于是渲染进程（Renderer）崩溃
+         * —— 典型原因是页面 JS 崩了、内存吃紧 —— 也会被误记成「GPU 连环崩溃」，
+         * 从而给一台完全健康的显卡机器落下永久软渲染标记。
+         * 这正是本机 2026-12-21 那次降级的可疑来源之一。 */
+        const isGpuCrash = d.type === 'GPU';
+        if (isGpuCrash) gpuCrashes += 1;
 
         /* 第一次崩就立刻降级 —— 不能等「崩够 3 次再说」：实测主进程会在约 150ms
          * 内被连环崩溃拖死，根本没有第二次机会。 */
-        if (!SANDBOX_OFF) {
+        if (!SANDBOX_OFF && !isGpuCrash) {
             degrading = true;
             try {
                 fs.writeFileSync(SANDBOX_FLAG,
@@ -2335,14 +2427,37 @@ if (!app.requestSingleInstanceLock()) {
             return;
         }
 
-        // 已经带 --no-sandbox 还在崩 → 再退一级，关掉硬件加速
-        if (gpuCrashes >= 3 && !fs.existsSync(GPU_FLAG)) {
+        /* 已经带 --no-sandbox 还在崩 → 再退一级，关掉硬件加速。
+         *
+         * ★ v7.0.5 三处修正：
+         *  1) 只认 GPU 进程崩溃（isGpuCrash），渲染进程崩溃不再触发全局降级；
+         *  2) 标记**每次都重写**，用来刷新降级租约 —— 老代码有 `!fs.existsSync` 守卫，
+         *     标记一旦存在就再也不更新，租约模型会被一个 2026-10 的旧文件永久锁死；
+         *  3) 处在「自动试探恢复」状态时，第一次 GPU 崩溃就立即退回软渲染并重启，
+         *     不等 3 次 —— 试探的前提就是「再崩一次就老实降级」。 */
+        const gpuCrashedEnough = gpuRecoveryTrial ? gpuCrashes >= 1 : gpuCrashes >= 3;
+        if (isGpuCrash && gpuCrashedEnough) {
             try {
                 fs.writeFileSync(GPU_FLAG,
                     `GPU 进程连续崩溃 ${gpuCrashes} 次（${new Date().toISOString()}）。\n` +
-                    '已自动切换为软件渲染。删除本文件即可恢复硬件加速。\n');
-                blog('GPU 连续崩溃 → 写入 software-render 标记，下次启动走软件渲染');
-            } catch (e2) { /* 忽略 */ }
+                    '已自动切换为软件渲染。删除本文件即可恢复硬件加速。\n' +
+                    `（降级租约 ${Math.round(GPU_FLAG_LEASE_MS / 86400000)} 天，到期后应用会自动再试一次硬件加速。）\n`);
+                blog('GPU 连续崩溃 → 写入 software-render 标记，下次启动走软件渲染（租约已刷新）');
+            } catch (e2) { blog('无法保存软件渲染状态，取消自动重启: ' + e2.message); return; }
+
+            /* 试探恢复失败 → 立刻带着新标记重启，让本次运行就落到软渲染上，
+             * 而不是留在一个「随时会崩」的硬件加速状态里。 */
+            if (gpuRecoveryTrial) {
+                try {
+                    degrading = true;
+                    killServer();
+                    app.releaseSingleInstanceLock();
+                    app.relaunch({ args: process.argv.slice(1) });
+                    app.exit(0);
+                } catch (e2) {
+                    blog('试探恢复失败后自动重启失败（再双击一次即可）: ' + e2.message);
+                }
+            }
         }
     });
     app.on('render-process-gone', (e, wc, d) => blog('事件 render-process-gone ' + JSON.stringify(d)));

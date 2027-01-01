@@ -8,6 +8,7 @@ const { cleanMovieName } = require('../utils/poster-fetcher');
 const { spawn } = require('child_process');
 const { toHostPath, pathMappings } = require('../utils/path-map');
 const { isPathAllowed } = require('../utils/path-guard');
+const { mediaFiles, editFiles, savePoster, updatePosterReference } = require('../utils/media-files');
 const config = require('../utils/config');
 const { retirePoster } = require('../utils/poster-gc');   // round37：换封面时回收旧缓存图
 const { recomputeSerials } = require('../utils/series-group');   // round75：系列归类
@@ -103,17 +104,19 @@ function clearMovieRelations(ids) {
         ['movie_tag', 'movieId'],
         ['movie_actress', 'movieId'],
         ['watch_history', 'movieId'],
+        ['reading_history', 'movieId'],
         ['media_progress', 'movieId'],
         ['playback_progress', 'movieId'],
         ['playlist_items', 'movieId'],
         ['scrape_failures', 'movieId'],
     ];
-    for (const t of targets) {
-        try {
-            const info = db.prepare('PRAGMA table_info(' + t[0] + ')').all();
-            if (!info.length || !info.some(c => c.name === t[1])) continue;
-            db.prepare('DELETE FROM ' + t[0] + ' WHERE ' + t[1] + ' IN (' + ph + ')').run(...ids);
-        } catch (e) { /* 表不存在 / 结构不同 → 跳过，不挡删片 */ }
+    for (const [table, column] of targets) {
+        const info = db.prepare('PRAGMA table_info(' + table + ')').all();
+        if (!info.some(c => c.name === column)) continue;
+        db.prepare('DELETE FROM ' + table + ' WHERE ' + column + ' IN (' + ph + ')').run(...ids);
+    }
+    if (db.prepare('PRAGMA table_info(episodes)').all().some(c => c.name === 'movieId')) {
+        db.prepare('UPDATE episodes SET movieId = NULL WHERE movieId IN (' + ph + ')').run(...ids);
     }
 }
 
@@ -131,7 +134,7 @@ router.post('/batch', async (req, res) => {
         /* ① 收藏 / 取消收藏 —— 设为语义 */
         if (action === 'favorite') {
             const on = body.on === undefined ? true : !!body.on;
-            db.prepare('UPDATE movies SET favorite = ? WHERE id IN (' + ph + ')').run(on ? 1 : 0, ...ids);
+            editMetadata(ids, 'favorite', () => db.prepare('UPDATE movies SET favorite = ? WHERE id IN (' + ph + ')').run(on ? 1 : 0, ...ids));
             try { ids.forEach(id => recalcHotScore(id)); } catch (e) { /* 热度重算失败不影响主结果 */ }
             return res.json({ code: 0, msg: (on ? '已收藏 ' : '已取消收藏 ') + ids.length + ' 条', data: { affected: ids.length, on } });
         }
@@ -139,7 +142,7 @@ router.post('/batch', async (req, res) => {
         /* ② 已看 / 未看 —— 设为语义 */
         if (action === 'watched') {
             const on = body.on === undefined ? true : !!body.on;
-            db.prepare('UPDATE movies SET watched = ? WHERE id IN (' + ph + ')').run(on ? 1 : 0, ...ids);
+            editMetadata(ids, 'watched', () => db.prepare('UPDATE movies SET watched = ? WHERE id IN (' + ph + ')').run(on ? 1 : 0, ...ids));
             try { ids.forEach(id => recalcHotScore(id)); } catch (e) { }
             return res.json({ code: 0, msg: (on ? '已标记 ' : '已取消标记 ') + ids.length + ' 条为' + (on ? '已看' : '未看'), data: { affected: ids.length, on } });
         }
@@ -159,7 +162,9 @@ router.post('/batch', async (req, res) => {
             if (!tag) return res.json({ code: -1, msg: '标签创建失败' });
             const add = db.prepare('INSERT OR IGNORE INTO movie_tag (movieId, tagId) VALUES (?, ?)');
             let n = 0;
-            for (const id of ids) { try { add.run(id, tag.id); n++; } catch (e) { } }
+            editMetadata(ids, 'tags', () => {
+                for (const id of ids) n += add.run(id, tag.id).changes;
+            });
             db.prepare('UPDATE tags SET movieCount = (SELECT COUNT(*) FROM movie_tag WHERE tagId = ?) WHERE id = ?')
                 .run(tag.id, tag.id);
             return res.json({ code: 0, msg: '已给 ' + n + ' 条加上标签「' + name + '」', data: { affected: n, tag } });
@@ -169,35 +174,16 @@ router.post('/batch', async (req, res) => {
         if (action === 'tag-remove') {
             const tagId = Number(body.tagId);
             if (!tagId) return res.json({ code: -1, msg: '缺少 tagId' });
-            const r = db.prepare('DELETE FROM movie_tag WHERE tagId = ? AND movieId IN (' + ph + ')').run(tagId, ...ids);
+            const r = editMetadata(ids, 'tags', () => db.prepare('DELETE FROM movie_tag WHERE tagId = ? AND movieId IN (' + ph + ')').run(tagId, ...ids));
             db.prepare('UPDATE tags SET movieCount = (SELECT COUNT(*) FROM movie_tag WHERE tagId = ?) WHERE id = ?')
                 .run(tagId, tagId);
             return res.json({ code: 0, msg: '已从 ' + r.changes + ' 条移除该标签', data: { affected: r.changes } });
         }
 
-        /* ⑤ 移出媒体库。默认**只删记录、保留本地文件**（用户最怕丢文件）；
-              明确传 deleteFiles=true 才连磁盘文件一起删。 */
         if (action === 'remove') {
-            const deleteFiles = !!body.deleteFiles;
-            const rows = db.prepare('SELECT id, filePath, posterPath, localPosterPath FROM movies WHERE id IN (' + ph + ')').all(...ids);
-            clearMovieRelations(ids);
-            db.prepare('DELETE FROM movies WHERE id IN (' + ph + ')').run(...ids);
-            let removedFiles = 0;
-            for (const m of rows) {
-                if (deleteFiles && m.filePath) {
-                    const ext = path.extname(m.filePath);
-                    const targets = [m.filePath, m.filePath.replace(ext, '.nfo'), m.filePath.replace(ext, '.jpg')];
-                    for (const t of targets) {
-                        try { if (t && fs.existsSync(t)) { fs.unlinkSync(t); removedFiles++; } } catch (e) { }
-                    }
-                }
-                try { retirePoster([m.posterPath, m.localPosterPath], ''); } catch (e) { }
-            }
-            return res.json({
-                code: 0,
-                msg: '已移出 ' + rows.length + ' 条' + (deleteFiles ? '（含本地文件）' : '（保留本地文件）'),
-                data: { affected: rows.length, removedFiles }
-            });
+            if (body.deleteFiles !== true)
+                return res.json({ code: -1, msg: '请先确认删除磁盘文件' });
+            return res.json(removeMovies(ids));
         }
 
         /* ⑥ 批量刮削/修复封面：异步跑，进度挂任务中心 */
@@ -552,6 +538,22 @@ router.post('/open-folder/:id', (req, res) => {
 });
 
 // 手动上传封面图片（base64方式）
+function commitPoster(movie, posterFileName, lock = true) {
+    const cache = path.join(cacheSub('posters'), posterFileName);
+    try {
+        savePoster(movie.filePath, fs.readFileSync(cache), db, () => {
+            const result = db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ? AND filePath = ?')
+                .run(posterFileName, 'cache/posters/' + posterFileName, movie.id, movie.filePath);
+            if (!result.changes) throw new Error('作品已移动或删除');
+            if (lock) lockPoster(movie.id);
+        });
+    } catch (e) {
+        retirePoster([posterFileName], '');
+        throw e;
+    }
+    retirePoster([movie.posterPath, movie.localPosterPath], posterFileName);
+}
+
 router.post('/:id/upload-poster', async (req, res) => {
     try {
         const movie = getMovieById.get(req.params.id);
@@ -569,6 +571,7 @@ router.post('/:id/upload-poster', async (req, res) => {
         }
 
         const ext = matches[1] === 'jpeg' ? 'jpg' : matches[1];
+        if (!['jpg', 'png', 'webp', 'gif'].includes(ext)) return res.json({ code: -1, msg: '不支持的图片格式' });
         const buffer = Buffer.from(matches[2], 'base64');
 
         // 生成文件名
@@ -581,33 +584,7 @@ router.post('/:id/upload-poster', async (req, res) => {
         // 保存到缓存目录
         fs.writeFileSync(posterSavePath, buffer);
 
-        // 同时保存到影片所在目录（poster.jpg 和 与视频同名的封面）
-        try {
-            const videoDir = path.dirname(movie.filePath);
-            const videoExt = path.extname(movie.fileName);
-            const baseName = movie.fileName.replace(videoExt, '');
-
-            // 保存为 poster.jpg
-            const localPoster1 = path.join(videoDir, 'poster.jpg');
-            fs.writeFileSync(localPoster1, buffer);
-
-            // 保存为 folder.jpg
-            const localPoster2 = path.join(videoDir, 'folder.jpg');
-            fs.writeFileSync(localPoster2, buffer);
-
-            // 保存为与视频同名的 jpg
-            const localPoster3 = path.join(videoDir, `${baseName}.jpg`);
-            fs.writeFileSync(localPoster3, buffer);
-        } catch (e) {
-            console.log('[上传封面] 保存到影片目录失败:', e.message);
-        }
-
-        // 更新数据库
-        const updateStmt = db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?');
-        updateStmt.run(posterFileName, posterSavePath, movie.id);
-        lockPoster(movie.id);   // round37：手动上传 → 锁定，防被自动刮削还原
-        // round37：回收这部片上一张缓存封面（别人还在引用的不会被删）
-        try { retirePoster([movie.posterPath, movie.localPosterPath], posterFileName); } catch (e) { }
+        commitPoster(movie, posterFileName);
 
         res.json({
             code: 0,
@@ -915,25 +892,7 @@ router.post('/:id/upload-poster-url', async (req, res) => {
         // 保存到缓存目录
         fs.writeFileSync(posterSavePath, buffer);
 
-        // 同时保存到影片所在目录
-        try {
-            const videoDir = path.dirname(movie.filePath);
-            const videoExt = path.extname(movie.fileName);
-            const baseName = movie.fileName.replace(videoExt, '');
-
-            fs.writeFileSync(path.join(videoDir, 'poster.jpg'), buffer);
-            fs.writeFileSync(path.join(videoDir, 'folder.jpg'), buffer);
-            fs.writeFileSync(path.join(videoDir, `${baseName}.jpg`), buffer);
-        } catch (e) {
-            console.log('[URL上传封面] 保存到影片目录失败:', e.message);
-        }
-
-        // 更新数据库
-        const updateStmt = db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?');
-        updateStmt.run(posterFileName, posterSavePath, movie.id);
-        lockPoster(movie.id);   // round37：手动上传（URL）→ 锁定
-        // round37：回收这部片上一张缓存封面
-        try { retirePoster([movie.posterPath, movie.localPosterPath], posterFileName); } catch (e) { }
+        commitPoster(movie, posterFileName);
 
         console.log(`[URL上传封面] 成功: ${posterFileName}`);
 
@@ -1753,7 +1712,7 @@ router.post('/play/:id', (req, res) => {
 // 切换收藏
 router.post('/favorite/:id', (req, res) => {
     try {
-        toggleFavorite.run(req.params.id);
+        editMetadata([req.params.id], 'favorite', () => toggleFavorite.run(req.params.id));
         recalcHotScore(req.params.id);
         const movie = getMovieById.get(req.params.id);
         res.json({ code: 0, data: { favorite: movie?.favorite === 1 } });
@@ -1765,7 +1724,7 @@ router.post('/favorite/:id', (req, res) => {
 // 切换已看/未看
 router.post('/watched/:id', (req, res) => {
     try {
-        toggleWatched.run(req.params.id);
+        editMetadata([req.params.id], 'watched', () => toggleWatched.run(req.params.id));
         recalcHotScore(req.params.id);
         const movie = getMovieById.get(req.params.id);
         res.json({ code: 0, data: { watched: movie?.watched === 1 } });
@@ -1778,7 +1737,7 @@ router.post('/watched/:id', (req, res) => {
 router.post('/rating/:id', (req, res) => {
     try {
         const { rating } = req.body;
-        updateRating.run({ id: req.params.id, rating: parseFloat(rating) || 0 });
+        editMetadata([req.params.id], 'rating', () => updateRating.run({ id: req.params.id, rating: parseFloat(rating) || 0 }));
         recalcHotScore(req.params.id);
         res.json({ code: 0, msg: 'ok' });
     } catch (e) {
@@ -1790,7 +1749,7 @@ router.post('/rating/:id', (req, res) => {
 router.post('/note/:id', (req, res) => {
     try {
         const { note } = req.body;
-        updateNote.run({ id: req.params.id, note: note || '' });
+        editMetadata([req.params.id], 'note', () => updateNote.run({ id: req.params.id, note: note || '' }));
         res.json({ code: 0, msg: 'ok' });
     } catch (e) {
         res.json({ code: -1, msg: e.message });
@@ -1803,7 +1762,7 @@ router.post('/note/:id', (req, res) => {
 // 也没有任何提示；下一次扫描还会把标题按文件名推回去（复现脚本 _r132-repro.js）。
 // 这里的原则是「应用内改了什么，原文件就必须跟着变」：
 //   ① 写库 → ② 记下用户手改过的字段（manualFields，扫描时让路）→ ③ 落盘同步（改名 + 写 NFO）。
-const { syncOneMovie } = require('../utils/disk-sync');
+const { syncOneMovie, editMetadata } = require('../utils/disk-sync');
 
 router.post('/update/:id', async (req, res) => {
     try {
@@ -1811,94 +1770,84 @@ router.post('/update/:id', async (req, res) => {
         const movie = getMovieById.get(req.params.id);
         if (!movie) return res.json({ code: -1, msg: '影片不存在' });
 
-        withFtsHeal(() => db.prepare(`
-            UPDATE movies SET
-                title = COALESCE(?, title),
-                originalTitle = COALESCE(?, originalTitle),
-                overview = COALESCE(?, overview),
-                releaseDate = COALESCE(?, releaseDate),
-                producer = COALESCE(?, producer),
-                serial = COALESCE(?, serial),
-                director = COALESCE(?, director)
-            WHERE id = ?
-        `).run(title, originalTitle, overview, releaseDate, producer, serial, director, req.params.id), '编辑标题');
+        const disk = editFiles(db, files => {
+            withFtsHeal(() => db.prepare(`
+                UPDATE movies SET
+                    title = COALESCE(?, title),
+                    originalTitle = COALESCE(?, originalTitle),
+                    overview = COALESCE(?, overview),
+                    releaseDate = COALESCE(?, releaseDate),
+                    producer = COALESCE(?, producer),
+                    serial = COALESCE(?, serial),
+                    director = COALESCE(?, director)
+                WHERE id = ?
+            `).run(title, originalTitle, overview, releaseDate, producer, serial, director, req.params.id), '编辑标题');
 
-        // 【round47】女优编辑：显式传了才动（actresses === undefined → 不碰）。
-        // 支持数组或分隔串；空数组 = 清空该影片全部女优（用户在输入框里删光即清空）。
-        if (req.body.actresses !== undefined) {
-            const raw = req.body.actresses;
-            const names = (Array.isArray(raw) ? raw : String(raw).split(/[,，、\s]+/))
-                .map(s => String(s).trim()).filter(Boolean);
-            const uniqueNames = [...new Set(names)];
-            const {
-                removeMovieActresses, upsertActress, getActressByName, addMovieActress, _invalidateActressNameCache
-            } = require('../utils/db');
-            withFtsHeal(() => db.transaction(() => {
-                removeMovieActresses.run(req.params.id);
-                for (const name of uniqueNames) {
-                    upsertActress.run({ name, originalName: name });
-                    const actress = getActressByName.get(name);
-                    if (actress) addMovieActress.run(req.params.id, actress.id);
-                }
-            })(), '编辑女优');
-            // 女优表可能有新增，文本兜底匹配的名称缓存需要刷新
-            try { _invalidateActressNameCache(); } catch (e) { /* 缓存刷新失败不影响保存 */ }
-        }
-
-        // 【round50】标签编辑：与女优同款纪律 —— 显式传了才动，空数组=清空。
-        // 编辑弹窗「选源刮削」会把刮到的标签一并回填让用户确认，所以这里必须能写。
-        if (req.body.tags !== undefined) {
-            const rawTags = req.body.tags;
-            const tagNames = (Array.isArray(rawTags) ? rawTags : String(rawTags).split(/[,，、\s]+/))
-                .map(s => String(s).trim()).filter(Boolean);
-            const uniqueTags = [...new Set(tagNames)];
-            const {
-                removeMovieTags, upsertTag, getTagByName, addMovieTag
-            } = require('../utils/db');
-            withFtsHeal(() => db.transaction(() => {
-                removeMovieTags.run(req.params.id);
-                for (const name of uniqueTags) {
-                    upsertTag.run({ name, category: 'genre' });
-                    const tag = getTagByName.get(name);
-                    if (tag) addMovieTag.run(req.params.id, tag.id);
-                }
-            })(), '编辑标签');
-        }
-
-        // ★ round132：标记「用户手改过的字段」
-        // 只认请求里显式出现且**值真的变了**的键（清空也算一次改动）；
-        // 没改动的字段不加锁，避免「打开编辑随手保存」把整条记录锁死。
-        const EDITABLE = ['title', 'originalTitle', 'overview', 'releaseDate', 'producer', 'serial', 'director'];
-        const touched = EDITABLE.filter(k => {
-            if (!Object.prototype.hasOwnProperty.call(req.body || {}, k)) return false;
-            const a = String(req.body[k] == null ? '' : req.body[k]).trim();
-            const b = String(movie[k] == null ? '' : movie[k]).trim();
-            return a !== b;
-        });
-        if (touched.length) {
-            const prev = String(movie.manualFields || '').split(',').map(s => s.trim()).filter(Boolean);
-            const merged = [...new Set([...prev, ...touched])].join(',');
-            try {
-                db.prepare('UPDATE movies SET manualFields = ? WHERE id = ?').run(merged, req.params.id);
-            } catch (e) { /* 列尚未迁移成功也不阻塞保存 */ }
-        }
-
-        // ★ round132 第三步：落盘同步（改名 + 写 NFO）
-        // body.syncToDisk === false 时前端可以选择只改库（例如 NAS 掉线时先存字段）。
-        // 默认跟随 config.editSync.syncToDisk（默认开）——这是用户明确要求的行为。
-        let disk = null;
-        const wantSync = (req.body && req.body.syncToDisk === false)
-            ? false
-            : (req.body && req.body.syncToDisk === true) ? true : undefined;
-        if (wantSync !== false) {
-            try {
-                disk = await syncOneMovie(req.params.id, wantSync === true ? { renameFile: true, writeNfo: true } : {});
-            } catch (e) {
-                disk = { ok: false, error: e.message, skipped: [] };
+            // 【round47】女优编辑：显式传了才动（actresses === undefined → 不碰）。
+            // 支持数组或分隔串；空数组 = 清空该影片全部女优（用户在输入框里删光即清空）。
+            if (req.body.actresses !== undefined) {
+                const raw = req.body.actresses;
+                const names = (Array.isArray(raw) ? raw : String(raw).split(/[,，、\s]+/))
+                    .map(s => String(s).trim()).filter(Boolean);
+                const uniqueNames = [...new Set(names)];
+                const {
+                    removeMovieActresses, upsertActress, getActressByName, addMovieActress, _invalidateActressNameCache
+                } = require('../utils/db');
+                withFtsHeal(() => db.transaction(() => {
+                    removeMovieActresses.run(req.params.id);
+                    for (const name of uniqueNames) {
+                        upsertActress.run({ name, originalName: name });
+                        const actress = getActressByName.get(name);
+                        if (actress) addMovieActress.run(req.params.id, actress.id);
+                    }
+                })(), '编辑女优');
+                // 女优表可能有新增，文本兜底匹配的名称缓存需要刷新
+                try { _invalidateActressNameCache(); } catch (e) { /* 缓存刷新失败不影响保存 */ }
             }
-        } else {
-            disk = { ok: true, renamed: false, skipped: ['本次选择不改动磁盘文件'] };
-        }
+
+            // 【round50】标签编辑：与女优同款纪律 —— 显式传了才动，空数组=清空。
+            // 编辑弹窗「选源刮削」会把刮到的标签一并回填让用户确认，所以这里必须能写。
+            if (req.body.tags !== undefined) {
+                const rawTags = req.body.tags;
+                const tagNames = (Array.isArray(rawTags) ? rawTags : String(rawTags).split(/[,，、\s]+/))
+                    .map(s => String(s).trim()).filter(Boolean);
+                const uniqueTags = [...new Set(tagNames)];
+                const {
+                    removeMovieTags, upsertTag, getTagByName, addMovieTag
+                } = require('../utils/db');
+                withFtsHeal(() => db.transaction(() => {
+                    removeMovieTags.run(req.params.id);
+                    for (const name of uniqueTags) {
+                        upsertTag.run({ name, category: 'genre' });
+                        const tag = getTagByName.get(name);
+                        if (tag) addMovieTag.run(req.params.id, tag.id);
+                    }
+                })(), '编辑标签');
+            }
+
+            // ★ round132：标记「用户手改过的字段」
+            // 只认请求里显式出现且**值真的变了**的键（清空也算一次改动）；
+            // 没改动的字段不加锁，避免「打开编辑随手保存」把整条记录锁死。
+            const EDITABLE = ['title', 'originalTitle', 'overview', 'releaseDate', 'producer', 'serial', 'director'];
+            const touched = EDITABLE.filter(k => {
+                if (!Object.prototype.hasOwnProperty.call(req.body || {}, k)) return false;
+                const a = String(req.body[k] == null ? '' : req.body[k]).trim();
+                const b = String(movie[k] == null ? '' : movie[k]).trim();
+                return a !== b;
+            });
+            if (touched.length) {
+                const prev = String(movie.manualFields || '').split(',').map(s => s.trim()).filter(Boolean);
+                const merged = [...new Set([...prev, ...touched])].join(',');
+                try {
+                    db.prepare('UPDATE movies SET manualFields = ? WHERE id = ?').run(merged, req.params.id);
+                } catch (e) { /* 列尚未迁移成功也不阻塞保存 */ }
+            }
+
+            const fields = [...touched];
+            if (req.body.tags !== undefined) fields.push('tags');
+            if (req.body.actresses !== undefined) fields.push('actresses');
+            return syncOneMovie(movie.id, { newFileStem: req.body.newFileStem, renameFile: touched.includes('title'), fields }, files);
+        });
 
         /* ★ round141：女优头像「搭车」——编辑保存时把这部片子女优里**还没有头像**的
            顺手排进后台队列（串行 700ms，只补缺，不覆盖已有头像）。
@@ -2304,39 +2253,7 @@ router.post('/:id/change-poster', async (req, res) => {
             await downloadPoster(posterUrl, posterSavePath);
         }
 
-        // 更新数据库（同时更新两个字段）
-        const updatePoster = db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?');
-        updatePoster.run(posterFileName, 'cache/posters/' + posterFileName, movie.id);
-        lockPoster(movie.id);   // round37：手动更换（含截帧候选/在线候选）→ 锁定
-        // round37：新海报落盘成功后再回收上一张
-        try { retirePoster([movie.posterPath, movie.localPosterPath], posterFileName); } catch (e) { }
-
-        // 同步更新本地封面图（保存到影片目录）
-        try {
-            const config = require('../utils/config');
-            const videoDir = path.dirname(movie.filePath);
-            // round37 #3：目录级 poster.jpg/folder.jpg 只在单影片目录写（扁平目录会串封面）
-            const { isSingleVideoDir } = require('../utils/nfo_utils');
-            const posterNames = isSingleVideoDir(videoDir, movie.filePath)
-                ? (config.export?.posterNames || ['poster.jpg', 'folder.jpg'])
-                : [];
-
-            for (const name of posterNames) {
-                const destPath = path.join(videoDir, name);
-                try {
-                    fs.copyFileSync(posterSavePath, destPath);
-                } catch (e) { }
-            }
-
-            // 同时复制同名封面
-            const stem = path.basename(movie.filePath, path.extname(movie.filePath));
-            const sameNamePath = path.join(videoDir, `${stem}.jpg`);
-            try {
-                fs.copyFileSync(posterSavePath, sameNamePath);
-            } catch (e) { }
-        } catch (e) {
-            console.log(`  本地封面同步失败: ${e.message}`);
-        }
+        commitPoster(movie, posterFileName);
 
         res.json({
             code: 0,
@@ -2357,53 +2274,32 @@ router.post('/:id/delete-poster', async (req, res) => {
         const movie = getMovieById.get(req.params.id);
         if (!movie) return res.json({ code: -1, msg: '影片不存在' });
 
-        /* v6.9.44：海报文件只认「缓存根 + basename」。
-           旧写法 path.join(__dirname,'../', localPosterPath) 对绝对路径和扫描目录路径
-           都拼不出真实文件 ⇒ 删不掉（缓存只增不减的元凶之一）；
-           更糟的是它会顺着扫描目录路径去删用户媒体库里的原图。
-           现在统一从 cacheSub('posters') 里删缓存副本，媒体目录一概不动。 */
-        const delNames = [];
-        if (movie.posterPath) delNames.push(path.basename(String(movie.posterPath).replace(/\\/g, '/')));
-        if (movie.localPosterPath) delNames.push(path.basename(String(movie.localPosterPath).replace(/\\/g, '/')));
-        for (const name of delNames) {
-            if (!name || name === '.' || name === '..') continue;
-            const cachePosterPath = path.join(cacheSub('posters'), name);
-            if (fs.existsSync(cachePosterPath)) {
-                try { fs.unlinkSync(cachePosterPath); } catch (e) { }
-            }
-        }
-
-        // 清空数据库中的海报字段
-        const updateStmt = db.prepare('UPDATE movies SET posterPath = NULL, localPosterPath = NULL WHERE id = ?');
-        updateStmt.run(req.params.id);
-        lockPoster(req.params.id);   // round37：用户主动删封面 → 也锁定，别被「一键补封面」又贴回来
-
+        removePosters([movie]);
         res.json({ code: 0, msg: '海报已删除' });
     } catch (e) {
         res.json({ code: -1, msg: e.message });
     }
 });
 
-// 清空所有海报
-router.post('/clear-all-posters', async (req, res) => {
-    try {
-        const fs = require('fs');
-        const path = require('path');
-
-        // 清空数据库
-        const updateStmt = db.prepare('UPDATE movies SET posterPath = NULL, localPosterPath = NULL');
-        updateStmt.run();
-
-        // 删除缓存目录所有文件
-        const cacheDir = path.join(cacheSub('posters'));
-        if (fs.existsSync(cacheDir)) {
-            const files = fs.readdirSync(cacheDir);
-            for (const file of files) {
-                try { fs.unlinkSync(path.join(cacheDir, file)); } catch (e) { }
-            }
+function removePosters(movies) {
+    const clear = db.prepare('UPDATE movies SET posterPath = NULL, localPosterPath = NULL, posterLocked = 1 WHERE id = ?');
+    editFiles(db, files => {
+        for (const movie of movies) {
+            const media = mediaFiles(movie.filePath);
+            for (const side of media.sides) if (!side.nfo) files.remove(side.source);
+            updatePosterReference(files, media, '');
+            clear.run(movie.id);
         }
+    });
+    for (const movie of movies) retirePoster([movie.posterPath, movie.localPosterPath], '');
+}
 
-        res.json({ code: 0, msg: '所有海报已清空' });
+router.post('/clear-all-posters', (req, res) => {
+    try {
+        if (req.body?.deleteFiles !== true) throw new Error('需要明确确认删除本地海报');
+        const movies = db.prepare("SELECT * FROM movies WHERE COALESCE(posterPath,'') <> '' OR COALESCE(localPosterPath,'') <> ''").all();
+        removePosters(movies);
+        res.json({ code: 0, msg: '已删除作品同名海报' });
     } catch (e) {
         res.json({ code: -1, msg: e.message });
     }
@@ -2459,9 +2355,6 @@ router.post('/batch-poster/start', async (req, res) => {
 
         console.log(`[批量更换海报] 开始，共 ${movies.length} 部影片，使用第 ${searchIndex + 1} 个搜索结果`);
 
-        // 批量更新预处理stmt，复用，全部参数化，杜绝SQL拼接
-        const updatePosterStmt = db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?');
-
         for (let i = 0; i < movies.length; i++) {
             const movie = movies[i];
             batchPosterStatus.current = i + 1;
@@ -2487,33 +2380,7 @@ router.post('/batch-poster/start', async (req, res) => {
                     // 下载新海报
                     await downloadPoster(posterUrl, posterSavePath);
 
-                    // 参数化更新数据库，完全避免字符串拼接空值报错
-                    updatePosterStmt.run(posterFileName, 'cache/posters/' + posterFileName, movie.id);
-                    // round37：批量换海报每部片都换文件名，是最主要的孤儿来源；换完立刻回收上一张
-                    try { retirePoster([movie.posterPath, movie.localPosterPath], posterFileName); } catch (e) { }
-
-                    // 同步更新本地封面图
-                    try {
-                        const videoDir = path.dirname(movie.filePath);
-                        const posterNames = config.export?.posterNames || ['poster.jpg', 'folder.jpg'];
-
-                        for (const name of posterNames) {
-                            const destPath = path.join(videoDir, name);
-                            try {
-                                fs.copyFileSync(posterSavePath, destPath);
-                            } catch (e) { }
-                        }
-
-                        // 同时复制同名封面
-                        const stem = path.basename(movie.filePath, path.extname(movie.filePath));
-                        const sameNamePath = path.join(videoDir, `${stem}.jpg`);
-                        try {
-                            fs.copyFileSync(posterSavePath, sameNamePath);
-                        } catch (e) { }
-                    } catch (e) {
-                        console.log(`  本地封面同步失败: ${e.message}`);
-                    }
-
+                    commitPoster(movie, posterFileName, false);
                     batchPosterStatus.success++;
                 } else {
                     batchPosterStatus.failed++;
@@ -2598,42 +2465,31 @@ router.post('/batch-rename', async (req, res) => {
 });
 
 // 删除文件（从磁盘删除）
+function removeMovies(ids, expectedPath) {
+    const rows = ids.map(id => getMovieById.get(id));
+    if (rows.some(m => !m)) throw new Error('作品不存在，请刷新片库');
+    if (expectedPath !== undefined && rows[0].filePath !== expectedPath)
+        throw new Error('作品路径已变化，请重新确认');
+    const targets = rows.flatMap(m => {
+        const media = mediaFiles(m.filePath);
+        return [...media.sides.map(s => s.source), media.file];
+    });
+    editFiles(db, files => {
+        for (const file of targets) files.remove(file);
+        clearMovieRelations(ids);
+        for (const m of rows) {
+            clearScrapeFailure.run(m.filePath);
+            if (deleteMovieByPath.run(m.filePath).changes !== 1) throw new Error('片库记录已变化');
+        }
+    });
+    for (const m of rows) retirePoster([m.posterPath, m.localPosterPath], '');
+    return { code: 0, msg: `已从磁盘删除 ${rows.length} 部作品`,
+        data: { affected: rows.length, removedFiles: targets.length } };
+}
+
 router.delete('/:id', (req, res) => {
     try {
-        const movie = getMovieById.get(req.params.id);
-        if (!movie) return res.json({ code: -1, msg: '影片不存在' });
-
-        const filePath = movie.filePath;
-        const ext = path.extname(filePath);
-
-        // 删除视频文件
-        if (fs.existsSync(filePath)) {
-            fs.unlinkSync(filePath);
-        }
-
-        // 删除 NFO 文件
-        const nfoPath = filePath.replace(ext, '.nfo');
-        if (fs.existsSync(nfoPath)) {
-            fs.unlinkSync(nfoPath);
-        }
-
-        // 删除封面文件
-        const posterPath = filePath.replace(ext, '.jpg');
-        if (fs.existsSync(posterPath)) {
-            fs.unlinkSync(posterPath);
-        }
-
-        // 删除数据库记录
-        deleteMovieByPath.run(filePath);
-
-        /* round127：删片必须连带清掉它的刮削失败记录。
-         * 用户原话：「刮削失败的功能页，就算是已经删除的内容也还是会在这里面展示，点击刷新也没有用」。
-         * 真因：scrape_failures 是独立的表，只按 filePath 记，删片时没有任何人清理它，
-         * 而失败清单查询用的是 LEFT JOIN movies → 影片没了，记录照样被列出来。
-         * 刷新只是重新查同一张表，所以「怎么刷都在」。 */
-        try { clearScrapeFailure.run(filePath); } catch (e) { /* 清理失败不该挡住删片 */ }
-
-        res.json({ code: 0, msg: '删除成功' });
+        res.json(removeMovies([req.params.id], req.body?.expectedPath));
     } catch (e) {
         res.json({ code: -1, msg: e.message });
     }
@@ -2657,7 +2513,7 @@ router.post('/:id/add-tag', (req, res) => {
         if (!tag) return res.json({ code: -1, msg: '标签创建失败' });
 
         // 添加关联
-        addMovieTag.run(movieId, tag.id);
+        editMetadata([req.params.id], 'tags', () => addMovieTag.run(movieId, tag.id));
 
         // 更新标签计数
         db.prepare('UPDATE tags SET movieCount = (SELECT COUNT(*) FROM movie_tag WHERE tagId = ?) WHERE id = ?')
@@ -2675,7 +2531,7 @@ router.post('/:id/remove-tag', (req, res) => {
         const { tagId } = req.body;
         const movieId = req.params.id;
 
-        db.prepare('DELETE FROM movie_tag WHERE movieId = ? AND tagId = ?').run(movieId, tagId);
+        editMetadata([req.params.id], 'tags', () => db.prepare('DELETE FROM movie_tag WHERE movieId = ? AND tagId = ?').run(movieId, tagId));
 
         // 更新标签计数
         db.prepare('UPDATE tags SET movieCount = (SELECT COUNT(*) FROM movie_tag WHERE tagId = ?) WHERE id = ?')

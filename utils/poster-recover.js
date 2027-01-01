@@ -80,8 +80,8 @@ async function recoverPosterFromSource(hash) {
 
         const type = String(row.type || 'jav').toLowerCase();
 
-        /* 2) 视频同目录 sidecar（漫画/小说文件本身不是图片，跳过） */
-        if (row.filePath && type !== 'comic' && type !== 'novel') {
+        /* 2) 优先恢复原目录中的封面，包括用户自选的书籍封面。 */
+        if (row.filePath) {
             try {
                 const { findLocalCover } = require('./nfo_utils');
                 const hit = copyIntoCache(findLocalCover(row.filePath), dest);

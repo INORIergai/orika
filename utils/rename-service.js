@@ -22,15 +22,7 @@ let renameStatus = {
   previewList: []
 };
 
-/**
- * sidecar 归一化比对键：把各种非标准连字符（U+2010…U+2014、U+2212、U+FF0D）统一成 '-'
- * 并转小写。Windows 文件系统本身大小写不敏感，但 existsSync 不会替我们做连字符归一。
- */
-function normSideKey(name) {
-  return String(name)
-    .replace(/[\u2010\u2011\u2012\u2013\u2014\u2212\uFF0D]/g, '-')
-    .toLowerCase();
-}
+const { mediaFiles, editFiles, renameFiles } = require('./media-files');
 
 /**
  * 清理文件名中的非法字符
@@ -203,61 +195,37 @@ async function renameSingleMovie(movie) {
       return false;
     }
 
-    // 重命名视频文件
-    fs.renameSync(oldPath, newPath);
+    const media = mediaFiles(oldPath);
+    editFiles(db, files => {
+      renameFiles(files, media, path.parse(newFileName).name);
+      // 更新数据库
+      const updateStmt = db.prepare(`
+        UPDATE movies
+        SET filePath = ?, fileName = ?, title = ?, originalTitle = ?, overview = ?,
+            releaseDate = ?, producer = ?, director = ?, score = ?, source = ?
+        WHERE id = ? AND filePath = ?
+      `);
 
-    // 重命名NFO文件
-    const oldNfoPath = oldPath.replace(ext, '.nfo');
-    const newNfoPath = newPath.replace(ext, '.nfo');
-    if (fs.existsSync(oldNfoPath)) {
-      fs.renameSync(oldNfoPath, newNfoPath);
-    }
-
-    // 重命名封面文件（同名jpg）
-    const oldCoverPath = oldPath.replace(ext, '.jpg');
-    const newCoverPath = newPath.replace(ext, '.jpg');
-    if (fs.existsSync(oldCoverPath)) {
-      fs.renameSync(oldCoverPath, newCoverPath);
-    }
-
-    // 重命名其他可能的封面文件
-    const coverNames = ['poster.jpg', 'folder.jpg', 'fanart.jpg', 'cover.jpg'];
-    for (const coverName of coverNames) {
-      const oldCover = path.join(dir, coverName);
-      if (fs.existsSync(oldCover)) {
-        // 同目录下的通用封面不重命名
+      const result = updateStmt.run(
+        newPath,
+        newFileName,
+        info.title || movie.title,
+        info.originalTitle || movie.originalTitle,
+        info.overview || movie.overview,
+        info.releaseDate || movie.releaseDate,
+        info.producer || movie.producer,
+        info.director || movie.director,
+        info.score || movie.score || 0,
+        info.source || movie.source,
+        movie.id, oldPath
+      );
+      if (!result.changes) throw new Error('作品路径已变化');
+      if (info.genres?.length || info.actresses?.length) {
+        const names = list => (Array.isArray(list) ? list : String(list || '').split(',')).map(a => a.name || a).filter(a => typeof a === 'string');
+        require('./db').updateMovieRelations(movie.id, { tags: names(info.genres), actresses: names(info.actresses) });
       }
-    }
-
-    // 更新数据库
-    const updateStmt = db.prepare(`
-      UPDATE movies
-      SET filePath = ?, fileName = ?, title = ?, originalTitle = ?, overview = ?,
-          releaseDate = ?, producer = ?, director = ?, score = ?, source = ?
-      WHERE id = ?
-    `);
-
-    updateStmt.run(
-      newPath,
-      newFileName,
-      info.title || movie.title,
-      info.originalTitle || movie.originalTitle,
-      info.overview || movie.overview,
-      info.releaseDate || movie.releaseDate,
-      info.producer || movie.producer,
-      info.director || movie.director,
-      info.score || movie.score || 0,
-      info.source || movie.source,
-      movie.id
-    );
-
-    // 更新标签和女优关联
-    try {
-      const { updateMovieRelations } = require('./db');
-      const tags = info.genres || [];
-      const actresses = info.actresses || [];
-      updateMovieRelations(movie.id, tags, actresses);
-    } catch (e) {}
+      require('./disk-sync').syncOneMovie(movie.id, { renameFile: false }, files);
+    });
 
     renameStatus.success++;
     console.log(`  ✓ 重命名成功: ${movie.fileName} -> ${newFileName}`);
@@ -351,76 +319,28 @@ async function renameOneMovie(id, rawNewName, wantSync) {
     if (!movie) return { code: -1, msg: '影片不存在' };
     if (!newName) return { code: -1, msg: '新名称不能为空' };
 
-    const oldPath = movie.filePath;
-    const dir = path.dirname(oldPath);
-    const ext = path.extname(movie.fileName);
-    const oldStem = path.basename(movie.fileName, ext);
-    const realNewFileName = newName + ext;
-    const newPath = path.join(dir, realNewFileName);
-
-    if (oldPath === newPath) {
-      return { code: 0, msg: '名称未改变' };
-    }
-    // 数据库路径可能已过时（文件被外部改名/移动）。给出真正原因，
-    // 而不是抛 ENOENT 让用户误以为"原文件名被别人改过了"。
-    if (!fs.existsSync(oldPath)) {
-      return { code: -1, msg: `原文件已不存在：${movie.fileName}（可能已被重命名或移动，请先执行一次扫描）` };
-    }
-    if (fs.existsSync(newPath)) {
-      return { code: -1, msg: '目标文件已存在' };
-    }
-
-    //重命名磁盘视频
-    fs.renameSync(oldPath, newPath);
-
-    // NFO 与同名封面：用 stem 拼接，不用 replace(ext)
-    // （replace(ext,'.nfo') 会替换路径里第一次出现的 ".mp4" 片段，不只是扩展名）
-    // ★ round133：sidecar 名可能和视频名只差「非标准连字符」（U+2010/2011/2013…）或大小写，
-    //   精确路径一查就 existsSync=false ⇒ 视频改了名、NFO 留在旧名变孤儿（实测漏 41 条）。
-    //   这里退一步做「归一化同名」查找，找到就跟着改。
-    for (const suffix of ['.nfo', '.jpg', '-poster.jpg']) {
-      const exact = path.join(dir, oldStem + suffix);
-      let oldSide = fs.existsSync(exact) ? exact : null;
-      if (!oldSide) {
-        try {
-          const want = normSideKey(oldStem + suffix);
-          for (const f of fs.readdirSync(dir)) {
-            if (normSideKey(f) === want) { oldSide = path.join(dir, f); break; }
-          }
-        } catch (e) { /* 目录读不了就按原逻辑跳过 */ }
+    const media = mediaFiles(movie.filePath);
+    const realNewFileName = newName + media.ext;
+    if (realNewFileName === path.basename(movie.filePath)) return { code: 0, msg: '名称未改变' };
+    const derived = !movie.title || movie.title === media.name || movie.title === movie.cleanName;
+    const titleUpdated = wantSync === true || (wantSync === undefined && derived);
+    const newPath = editFiles(db, files => {
+      const dest = renameFiles(files, media, newName);
+      withFtsHeal(() => db.prepare(`
+        UPDATE movies SET filePath = ?, fileName = ?, cleanName = ?, title = ? WHERE id = ?
+      `).run(dest, realNewFileName, cleanMovieName(realNewFileName), titleUpdated ? newName : movie.title, id), '重命名');
+      if (media.sides.some(s => s.nfo)) {
+        require('./disk-sync').syncOneMovie(id, { renameFile: false, fields: titleUpdated ? ['title'] : [] }, files);
       }
-      if (!oldSide) continue;
-      const newSide = path.join(dir, newName + suffix);
-      if (oldSide !== newSide && !fs.existsSync(newSide)) fs.renameSync(oldSide, newSide);
-    }
-
-    //=====重点：同步更新 cleanName！=====（cleanMovieName 为纯字符串清洗，不联网）
-    const newCleanName = cleanMovieName(realNewFileName);
-
-    withFtsHeal(() => db.prepare(`
-      UPDATE movies
-      SET filePath = ?, fileName = ?, cleanName = ?
-      WHERE id = ?
-    `).run(newPath, realNewFileName, newCleanName, id), '重命名');
-
-    /* ★ round26 #2：标题更新策略
-     *   ① 明确传 updateTitle=true → 无条件跟随新文件名；
-     *   ② 没传 → 保守逻辑：只有当标题本来就是从文件名推出来的
-     *      （空 / 等于旧 stem / 等于 cleanName）才跟随。
-     *   批量改名沿用同一策略：预览名由「番号 + 标题」生成，标题即来源，
-     *   一般不会触发跟随；刮到的片名不会被文件名覆盖。 */
-    let titleUpdated = false;
-    const derivedFromName = !movie.title || movie.title === oldStem || movie.title === movie.cleanName;
-    if (wantSync === true || (wantSync === undefined && derivedFromName)) {
-      withFtsHeal(() => db.prepare('UPDATE movies SET title = ? WHERE id = ?').run(newName, id), '重命名同步标题');
-      titleUpdated = true;
-    }
+      return dest;
+    });
 
     return {
       code: 0,
       msg: '重命名成功',
       data: {
         fileName: realNewFileName,
+        filePath: newPath,
         newName,
         titleUpdated,
         oldTitle: movie.title || '',

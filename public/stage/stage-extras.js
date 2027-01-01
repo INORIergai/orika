@@ -100,6 +100,7 @@
     const overlay = $('infoModalOverlay');
     const body = $('infoModalBody');
     if (!api || !overlay || !body || !movie) return;
+    if (movie._isOnline || !movie.filePath) return api.toast('仅支持本地作品，请先打开本地片库');
     activeMovie = movie;
     $('infoModalTitle').textContent = startEdit ? '编辑作品元数据' : '作品完整档案';
 
@@ -127,7 +128,7 @@
             <button class="btn-soft" id="infoRenameBtn" style="height:34px;font-size:12px;">重命名</button>
             <button class="btn-soft" id="copyPathBtn" style="height:34px;font-size:12px;">复制路径</button>
           </div>
-          <button class="btn-soft danger-soft" id="infoDeleteBtn" style="height:34px;font-size:12px;">移出片库</button>
+          <button class="btn-soft danger-soft" id="infoDeleteBtn" style="height:34px;font-size:12px;">删除本地文件</button>
         </div>
       `;
       fetch(`/api/movie/stills/${movie.id}`).then(r => r.json()).then(d => {
@@ -174,8 +175,25 @@
         }
       };
       $('infoRenameBtn').onclick = async () => {
-        const nextName = prompt('输入新的文件名称（不含扩展名）：', (movie.fileName || movie.title || '').replace(/\.[^.]+$/, ''));
-        if (!nextName || !nextName.trim()) return;
+        const btn = $('infoRenameBtn');
+        let input = $('infoRenameInput');
+        if (!input) {
+          input = document.createElement('input');
+          input.id = 'infoRenameInput';
+          input.setAttribute('aria-label', '新文件名（不含扩展名）');
+          input.value = (movie.fileName || movie.title || '').replace(/\.[^.]+$/, '');
+          btn.before(input);
+          btn.textContent = '确认改名';
+          input.onkeydown = e => {
+            if (e.key === 'Enter' && !e.isComposing) btn.click();
+            if (e.key === 'Escape') { input.remove(); btn.textContent = '重命名'; }
+          };
+          input.select();
+          return;
+        }
+        const nextName = input.value.trim();
+        if (!nextName) return api.toast('请输入新文件名');
+        btn.disabled = true;
         try {
           const r = await fetch(`/api/movie/${movie.id}/rename`, {
             method: 'POST',
@@ -186,42 +204,42 @@
           if (d.code === 0) {
             if (d.data && d.data.fileName) movie.fileName = d.data.fileName;
             if (d.data && d.data.filePath) movie.filePath = d.data.filePath;
-            api.toast('文件已重命名');
+            if (d.data?.titleUpdated) movie.title = d.data.newName;
+            if (d.data?.hostPath) movie.hostPath = d.data.hostPath;
+            api.refreshHero();
+            api.toast(d.msg || '文件已重命名');
             openInfoModal(movie, false);
           } else {
             api.toast(d.msg || '重命名失败');
           }
-        } catch (_) { api.toast('重命名请求失败'); }
+        } catch (_) { api.toast('重命名请求失败'); } finally { btn.disabled = false; }
       };
       $('copyPathBtn').onclick = () => {
         if (movie.filePath && navigator.clipboard) {
           navigator.clipboard.writeText(movie.filePath).then(() => api.toast('已复制本地路径')).catch(() => {});
         }
       };
-      let delArmed = false;
       $('infoDeleteBtn').onclick = async () => {
+        if (!confirm(`确定从磁盘删除以下作品及同名海报、NFO？\n${movie.hostPath || movie.filePath}\n此操作不可恢复。`)) return;
         const btn = $('infoDeleteBtn');
-        if (!delArmed) {
-          delArmed = true;
-          btn.textContent = '确认移出？';
-          setTimeout(() => { delArmed = false; if (btn) btn.textContent = '移出片库'; }, 3500);
-          return;
-        }
+        btn.disabled = true;
         try {
-          const r = await fetch(`/api/movie/${movie.id}`, { method: 'DELETE' });
+          const r = await fetch(`/api/movie/${movie.id}`, {
+            method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ expectedPath: movie.filePath })
+          });
           const d = await r.json();
-          if (d.code === 0) {
-            overlay.classList.remove('open');
-            api.toast('已从片库移出该记录');
-            if (api.reloadLibrary) api.reloadLibrary();
-          } else {
-            api.toast(d.msg || '移出失败');
-          }
-        } catch (_) { api.toast('移出请求失败'); }
+          if (d.code !== 0) return api.toast(d.msg || '删除失败');
+          overlay.classList.remove('open');
+          api.toast('已从磁盘删除');
+          api.reloadLibrary();
+        } catch (_) { api.toast('删除请求失败'); }
+        finally { btn.disabled = false; }
       };
     } else {
       body.innerHTML = `
         <div class="edit-form-grid">
+          <small class="edit-field full">修改标题会同步改名，资料写入作品旁的同名 NFO。</small>
           <label class="edit-field"><span>作品标题</span><input id="efTitle" value="${api.esc(movie.title || '')}"></label>
           <label class="edit-field"><span>发行日期</span><input id="efRelease" value="${api.esc(movie.releaseDate || '')}" placeholder="YYYY-MM-DD"></label>
           <label class="edit-field"><span>制作商</span><input id="efProducer" value="${api.esc(movie.producer || '')}"></label>
@@ -256,6 +274,12 @@
             return;
           }
           Object.assign(movie, payload);
+          const disk = d.data?.disk;
+          if (disk?.renamed) {
+            movie.fileName = disk.newFileName;
+            movie.filePath = disk.filePath;
+            movie.hostPath = disk.filePath;
+          }
           overlay.classList.remove('open');
           if (api.refreshHero) api.refreshHero();
           api.playNote(659.25, 0.12, 'triangle', 0.045);

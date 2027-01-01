@@ -13,8 +13,8 @@
 const express = require('express');
 const router = express.Router();
 
-const RELEASE_PAGE_URL = 'https://github.com/INORIergai/local-acgn-app/releases';
-const PUBLIC_VERSION_URL = 'https://api.github.com/repos/INORIergai/local-acgn-app/contents/android-version-public.json?ref=main';
+const RELEASE_PAGE_URL = 'https://github.com/INORIergai/orika/releases';
+const PUBLIC_VERSION_URL = 'https://api.github.com/repos/INORIergai/orika/contents/android-version-public.json?ref=main';
 
 router.get('/android-version', (req, res) => {
     res.json({

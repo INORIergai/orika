@@ -387,9 +387,11 @@ function startPortraitRescrape(opts = {}) {
                                      （routes/movie.js 删封面/修封面是 path.join('../', localPosterPath)）。 */
                                 const relPath = name;
                                 const localRel = 'cache/posters/' + name;
-                                dbm.db.prepare(
-                                    'UPDATE movies SET posterPath = ?, localPosterPath = ?, posterHealth = ?, posterHealthReason = ?, posterHealthAt = ?, posterLocked = 0 WHERE id = ?'
-                                ).run(relPath, localRel, 'ok', 'AniList 竖版海报', Date.now(), m.id);
+                                require('../media-files').savePoster(m.filePath, fs.readFileSync(dest), dbm.db, () => {
+                                    dbm.db.prepare(
+                                        'UPDATE movies SET posterPath = ?, localPosterPath = ?, posterHealth = ?, posterHealthReason = ?, posterHealthAt = ?, posterLocked = 0 WHERE id = ?'
+                                    ).run(relPath, localRel, 'ok', 'AniList 竖版海报', Date.now(), m.id);
+                                });
                                 rec.result = 'replaced';
                                 rec.file = name;
                                 rec.matched = String(hit.title || '').slice(0, 30);

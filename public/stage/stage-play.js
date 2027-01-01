@@ -61,9 +61,9 @@
     ];
     for (let i = 0; i < urls.length; i++) {
       try {
-        const r = await fetch(urls[i]);
+        const r = await fetch(urls[i] + (api.isPrivacyLocked() ? '&privacy=exclude' : ''));
         const d = await r.json();
-        const list = (d && d.code === 0 && Array.isArray(d.data)) ? d.data : [];
+        const list = (d && d.code === 0 && Array.isArray(d.data)) ? api.visibleMovies(d.data) : [];
         if (list.length >= 3 || (i === urls.length - 1 && list.length > 0)) {
           currentPool = list;
           poolSourceNote = (i >= 2 && curType !== 'all')
@@ -73,7 +73,7 @@
         }
       } catch (_) {}
     }
-    const localItems = api.getItems() || [];
+    const localItems = api.visibleMovies(api.getItems() || []).filter(m => !m._isOnline);
     currentPool = localItems;
     poolSourceNote = '';
     return currentPool;

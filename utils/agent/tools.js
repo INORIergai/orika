@@ -247,7 +247,8 @@ const TOOL_DEFINITIONS = [
       if (!movie) return { error: `影片 ${mid} 不存在` };
       const cur = movie.favorite === 1;
       const target = args.favorite !== undefined ? !!args.favorite : !cur;
-      db.db.prepare('UPDATE movies SET favorite = ? WHERE id = ?').run(target ? 1 : 0, mid);
+      require('../disk-sync').editMetadata([mid], 'favorite', () =>
+        db.db.prepare('UPDATE movies SET favorite = ? WHERE id = ?').run(target ? 1 : 0, mid));
       return {
         movieId: mid,
         title: movie.title || movie.fileName,

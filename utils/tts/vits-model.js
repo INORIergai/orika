@@ -19,7 +19,7 @@ const { URL } = require('url');
 
 const MODEL_NAME = 'G_953000.pth';
 const MODEL_BYTES = 479276657;                 // 服务端校验用（CDN 返回的也是这个值）
-const MODEL_URL = 'https://github.com/INORIergai/local-acgn-app/releases/download/v4.0/' + MODEL_NAME;
+const MODEL_URL = 'https://github.com/INORIergai/orika/releases/download/v4.0/' + MODEL_NAME;
 const TIMEOUT_MS = 30000;
 
 /**

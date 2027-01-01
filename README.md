@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="packaging/build/icon-128.png" width="128" height="128" alt="Cinema Vault">
+  <img src="packaging/build/icon-128.png" width="128" height="128" alt="ORIKA">
 </p>
 
-<h1 align="center">Cinema Vault · 午夜场</h1>
+<h1 align="center">ORIKA · 私人媒体中心</h1>
 
 <p align="center">
-  <b>本地优先的私人媒体库</b>：影片 / 动漫 / 漫画 / 小说四合一。<br>
+  <b>把自己的收藏放在一起</b>：影片 / 动漫 / 漫画 / 小说四合一。<br>
   自动扫描、多源刮削元数据与海报，自带网页播放器、漫画 / 小说阅读器、播放列表、新作监视、年度报告。
 </p>
 
@@ -15,7 +15,11 @@
   <img alt="node" src="https://img.shields.io/badge/node-%E2%89%A518-brightgreen.svg">
 </p>
 
-界面是原生 HTML/CSS/JS（无前端框架），后端 Node + SQLite，**数据全部留在本机**，不上传任何服务器。
+ORIKA 在本机建立索引。在线搜索、获取封面或使用云端 AI 时，会向相应服务发送查询信息。私密分区默认隐藏，按需开启。隐藏入口不等于加密。
+
+**从 7.0.5 起，编辑会直接影响媒体目录。** 上传或生成的海报保存在作品旁边，作品资料和明文随笔写入同名 NFO。改名会带上同名海报和 NFO。确认删除将永久删除原文件及这些关联文件，请先核对路径。
+
+Windows 安装包和数据目录沿用 `CinemaVault` 名称，方便旧版本识别升级并继续使用原片库。
 
 > ⚠️ 本项目仅供管理**你自己合法拥有**的本地媒体文件。请遵守你所在地区的法律法规。
 
@@ -40,7 +44,7 @@
 
 ### 一、桌面版 exe（推荐，最省事）
 
-到 [Releases](../../releases) 下载：
+到 [ORIKA Releases](https://github.com/INORIergai/orika/releases) 下载：
 
 | 文件 | 说明 |
 |---|---|

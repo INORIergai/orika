@@ -253,7 +253,7 @@ function main() {
 
     // 公开仓库 README（不出现任何个人路径/片名/站点账号信息）
     fs.writeFileSync(path.join(DST, 'README.md'), [
-        '# Cinema Vault · 本地媒体库',
+        '# ORIKA · 私人媒体中心',
         '',
         '本地优先的私人媒体库：影片 / 动漫 / 漫画 / 小说四合一，自动扫描、刮削元数据与海报，',
         '自带阅读器、播放器、播放列表、新作监视、年度报告等模块。',
@@ -279,7 +279,7 @@ function main() {
         '',
         '### 方式二：桌面版 exe（GUI）',
         '',
-        '到 Releases 页下载 `CinemaVault-Setup-*.exe`（安装版，会建桌面快捷方式）或',
+        '到 [ORIKA Releases](https://github.com/INORIergai/orika/releases) 下载 `CinemaVault-Setup-*.exe`（安装版，会建桌面快捷方式）或',
         '`CinemaVault-Portable-*.exe`（免安装单文件）。双击即用，不需要装 Node、不需要 Docker。',
         '',
         '首次启动会：① 自动建库；② **默认不设密码，打开就能用**；',

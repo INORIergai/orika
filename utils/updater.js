@@ -54,7 +54,7 @@ try {
     console.warn('[更新] https-proxy-agent 加载失败，更新检查将一律直连（' + (e.code || e.message) + '）');
 }
 
-const DEFAULT_REPO = 'INORIergai/local-acgn-app';
+const DEFAULT_REPO = 'INORIergai/orika';
 const UA = 'CinemaVault-Updater';
 const CHECK_CACHE_MS = 5 * 60 * 1000;      // 同一进程内检查结果的缓存时长
 
@@ -85,7 +85,7 @@ function updaterConfig() {
     const c = config.update || {};
     return {
         enabled: c.enabled !== false,
-        repo: c.repo || DEFAULT_REPO,
+        repo: !c.repo || c.repo === 'INORIergai/local-acgn-app' ? DEFAULT_REPO : c.repo,
         apiBase: (c.apiBase || 'https://api.github.com').replace(/\/+$/, ''),
         downloadPrefix: c.downloadPrefix || '',   // 可选：单个加速前缀（旧配置，优先级最高）
         // 镜像前缀数组：null/未设→内置默认；[]→只用原站；数组→按序尝试

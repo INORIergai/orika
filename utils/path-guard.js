@@ -22,7 +22,9 @@ function allowedRoots() {
         ...(config.scanFolders || []),
         ...(config.animeFolders || []),
         ...(config.comicFolders || []),
-        ...(config.novelFolders || [])
+        ...(config.novelFolders || []),
+        ...(config.filmFolders || []),
+        ...(config.cartoonFolders || [])
     ];
     if (config.posterCacheDir) roots.push(config.posterCacheDir);
     return roots.map(r => normalize(r));

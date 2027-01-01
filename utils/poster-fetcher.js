@@ -504,6 +504,53 @@ async function searchFromZlibrary(fileName, filePath, extraKeywords) {
 }
 
 /**
+ * 小说库候选搜索（多候选，v7.0.5 预备）
+ *
+ * 为什么不能只取"标题最匹配的那一条"：
+ *   实测 zlibrary 搜索结果里，标题匹配度最高的那条**未必有可用封面**——
+ *   大量条目返回的是占位图（标题就是 "Books"，hash 固定 67CEBD1461…），
+ *   另一批托管在 cdnagesdb 上的只有 220×317 的小图；
+ *   而**次优匹配**的那条反而可能是正常的官方封套。
+ *   所以这里按标题相似度取前 N 条，交给健康判定逐个下载择优。
+ *
+ * @returns {Promise<Array<{url:string,title:string,score:number}>>}
+ */
+async function searchZlibraryCandidates(cleanName, fileName, filePath) {
+    if (!config.sources?.zlibrary?.enabled) return [];
+    try {
+        const crawler = new ZLibraryCrawler(config.sources?.zlibrary || {});
+        const { simScore, norm } = require('./crawler/title-match');
+        const kws = [];
+        const push = (k) => {
+            const v = String(k || '').replace(/\s+/g, ' ').trim();
+            if (v && v.length >= 2 && !kws.includes(v)) kws.push(v);
+        };
+        push(cleanName);
+        for (const c of contentKeywordCandidates(fileName, filePath, 'novel')) push(c);
+        const q = cleanName || kws[0] || '';
+        const qn = norm(q);
+        const pool = [];
+        for (const kw of kws.slice(0, 3)) {
+            let list = [];
+            try { list = await crawler.search(kw); } catch (e) { continue; }
+            for (const it of (list || [])) {
+                if (!it || !it.cover) continue;
+                const s = simScore(it.title || '', qn);
+                if (s < 0.3) continue;
+                if (!pool.some(p => p.url === it.cover)) {
+                    pool.push({ url: it.cover, title: it.title || '', score: s });
+                }
+            }
+            if (pool.length >= 3) break;
+        }
+        pool.sort((a, b) => b.score - a.score);
+        return pool.slice(0, 3);
+    } catch (e) {
+        return [];
+    }
+}
+
+/**
  * 统一搜索入口：按库类型硬分流
  * @param {string} cleanName 清洗后的名称
  * @param {string} fileName 原始文件名
@@ -1232,12 +1279,12 @@ async function searchAllPosters(avid, cleanName, fileName, type, filePath) {
   // ===== 小说库 → zlibrary =====
   if (type === 'novel') {
     if (config.sources?.zlibrary?.enabled) {
-      const novelResult = await searchFromZlibrary(fileName, filePath, [cleanName]);
-      if (novelResult && novelResult.cover) {
+      const cands = await searchZlibraryCandidates(cleanName, fileName, filePath);
+      for (const c of cands) {
         results.push({
           source: 'zlibrary',
-          url: novelResult.cover,
-          title: novelResult.title || cleanName,
+          url: c.url,
+          title: c.title || cleanName,
           num: ''
         });
       }

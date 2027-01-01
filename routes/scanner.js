@@ -324,52 +324,31 @@ router.post('/export-nfo', async (req, res) => {
 
     res.json({ code: 0, msg: '已开始批量导出NFO' });
 
-    // 后台执行
-    (async () => {
-        const db = require('../utils/db');
-        const { generateNfo } = require('../utils/nfo_utils');
-        const path = require('path');
-        const fs = require('fs');
-
-        const movies = db.getAllMovies();
+    const { getAllMovies } = require('../utils/db');
+    const { syncOneMovie } = require('../utils/disk-sync');
+    const path = require('path');
+    const fs = require('fs');
+    try {
+        const movies = getAllMovies.all();
         exportNfoStatus.total = movies.length;
-
-        for (let i = 0; i < movies.length; i++) {
-            const movie = movies[i];
-            exportNfoStatus.current = i + 1;
-
-            try {
-                const dir = path.dirname(movie.filePath);
-                const stem = path.basename(movie.filePath, path.extname(movie.filePath));
-                const nfoPath = path.join(dir, `${stem}.nfo`);
-
-                // 如果已经存在且不覆盖，跳过
-                if (fs.existsSync(nfoPath) && !overwrite) {
-                    exportNfoStatus.skipped++;
-                    continue;
-                }
-
-                // 获取女优和标签
-                const actresses = db.getMovieActresses(movie.id) || [];
-                const tags = db.getMovieTags(movie.id) || [];
-
-                // 生成NFO
-                generateNfo({
-                    ...movie,
-                    num: movie.avid,
-                    genres: tags.map(t => t.name),
-                    actresses: actresses.map(a => a.name)
-                }, nfoPath);
-
-                exportNfoStatus.success++;
-
-            } catch (e) {
-                exportNfoStatus.failed++;
+        for (const movie of movies) {
+            exportNfoStatus.current++;
+            if (exportNfoStatus.current % 20 === 0) await new Promise(resolve => setImmediate(resolve));
+            const { dir, name } = path.parse(movie.filePath || '');
+            if (!overwrite && fs.existsSync(path.join(dir, name + '.nfo'))) {
+                exportNfoStatus.skipped++;
+                continue;
             }
+            const result = syncOneMovie(movie.id, { renameFile: false });
+            if (result.ok) exportNfoStatus.success++;
+            else exportNfoStatus.failed++;
         }
-
+    } catch (e) {
+        exportNfoStatus.failed++;
+        console.error('[导出 NFO 失败]', e.message);
+    } finally {
         exportNfoStatus.running = false;
-    })();
+    }
 });
 
 // 获取导出NFO状态

@@ -62,8 +62,9 @@ function saveCover(db, movie, buffer, fileName) {
        routes/movie.js 的删封面 / 修封面走 path.join(__dirname, '../', movie.localPosterPath)，
        存绝对路径会拼出乱路径（round24 归一化过 1892 条，别再写回绝对形式）。 */
     const rel = 'cache/posters/' + fileName;
-    db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?')
-        .run(fileName, rel, movie.id);
+    require('./media-files').savePoster(movie.filePath, buffer, db, () => {
+        db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?').run(fileName, rel, movie.id);
+    });
     return { posterPath: fileName, localPosterPath: rel };
 }
 
@@ -459,8 +460,9 @@ async function trySearchCover(db, movie, log) {
     if (!fs.existsSync(savePath) || fs.statSync(savePath).size < 2048) return null;
 
     const rel = 'cache/posters/' + fileNameSave;
-    db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?')
-        .run(fileNameSave, rel, movie.id);
+    require('./media-files').savePoster(movie.filePath, fs.readFileSync(savePath), db, () => {
+        db.prepare('UPDATE movies SET posterPath = ?, localPosterPath = ? WHERE id = ?').run(fileNameSave, rel, movie.id);
+    });
     return { posterPath: fileNameSave, source: hit.source || 'search', title: hit.title || '' };
 }
 

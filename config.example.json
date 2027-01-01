@@ -229,7 +229,7 @@
   "update": {
     "enabled": true,
     "autoCheck": true,
-    "repo": "INORIergai/local-acgn-app",
+    "repo": "INORIergai/orika",
     "apiBase": "https://api.github.com",
     "downloadPrefix": "",
     "mirrorPrefixes": [],

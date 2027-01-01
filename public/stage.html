@@ -31,8 +31,8 @@
       <button class="type-btn" data-type="film">电影</button>
       <button class="type-btn" data-type="comic">漫画</button>
       <button class="type-btn" data-type="novel">小说</button>
-      <button class="type-btn" data-type="jav">AV</button>
-      <button class="type-btn" data-type="anime">里番</button>
+      <button class="type-btn section-locked-out" data-type="jav">AV</button>
+      <button class="type-btn section-locked-out" data-type="anime">里番</button>
     </nav>
 
     <div class="hud-right">
@@ -41,7 +41,7 @@
       <button class="glass-btn" id="paletteBtn" title="切换低饱和设计色调">色调：暮蓝剧场</button>
       <button class="glass-btn hud-ai-btn" id="topAiBtn" title="打开全局 AI 剧场馆长 (单点/全局双模式)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.4l-1.9-5.3L5 10.2l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg><span>AI 馆长</span></button>
       <button class="glass-btn" id="topSearchBtn">搜索 <kbd>⌘K</kbd></button>
-      <button class="glass-btn hud-lock-btn" id="sectionLockBtn" title="私密分区锁：上锁后立即隐藏 AV 与里番入口"><svg class="lock-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path class="lock-shackle" d="M7 11V7a5 5 0 0 1 10 0v4"/><rect x="4" y="11" width="16" height="10" rx="2.5"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg><span id="sectionLockLabel">私密锁</span></button>
+      <button class="glass-btn hud-lock-btn" id="sectionLockBtn" title="私密空间设置"><svg class="lock-svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path class="lock-shackle" d="M7 11V7a5 5 0 0 1 10 0v4"/><rect x="4" y="11" width="16" height="10" rx="2.5"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg><span id="sectionLockLabel">私密锁</span></button>
       <button class="glass-btn" id="shortcutsBtn" title="快捷键速查 (按 ?)">?</button>
       <a class="glass-btn" href="library.html">原版工作台</a>
     </div>
@@ -172,7 +172,7 @@
     <button class="dock-btn active" id="dockTheater">沉浸剧场</button>
     <button class="dock-btn" id="dockWall">海报墙</button>
     <button class="dock-btn" id="dockPlaylist">播单</button>
-    <button class="dock-btn" id="dockMuse">缪斯</button>
+    <button class="dock-btn section-locked-out" id="dockMuse">缪斯</button>
     <button class="dock-btn" id="dockTags">标签</button>
     <button class="dock-btn" id="dockOnline">在线</button>
     <button class="dock-btn" id="dockRadar">雷达</button>
@@ -300,7 +300,8 @@
         <strong id="noteModalTitle">观影随笔</strong>
         <button class="glass-btn" id="closeNoteModalBtn" style="height:30px;padding:0 12px;">关闭</button>
       </div>
-      <textarea class="note-textarea" id="noteModalInput" rows="5" placeholder="记下此刻的观影感受、高光时间点或私藏评语…"></textarea>
+      <p id="noteDiskHint">随笔会以明文写入作品旁的同名 NFO 文件，共享文件夹时请留意。</p>
+      <textarea aria-describedby="noteDiskHint" class="note-textarea" id="noteModalInput" rows="5" placeholder="记下此刻的观影感受、高光时间点或私藏评语…"></textarea>
       <div class="modal-foot-row">
         <button class="btn-play" id="saveNoteBtn" style="height:36px;font-size:12px;padding:0 20px;">✎ 夹入片盒</button>
       </div>
@@ -480,12 +481,12 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="stage/stage-play.js?v=28"></script>
-  <script src="stage/stage-modules.js?v=28"></script>
-  <script src="stage/stage-extras.js?v=28"></script>
-  <script src="stage/stage-studio.js?v=28"></script>
-  <script src="stage/stage-online.js?v=28"></script>
-  <script src="stage/stage.js?v=28"></script>
-  <script src="stage/stage-atelier.js?v=28"></script>
+  <script src="stage/stage-play.js?v=29"></script>
+  <script src="stage/stage-modules.js?v=29"></script>
+  <script src="stage/stage-extras.js?v=29"></script>
+  <script src="stage/stage-studio.js?v=29"></script>
+  <script src="stage/stage-online.js?v=29"></script>
+  <script src="stage/stage.js?v=29"></script>
+  <script src="stage/stage-atelier.js?v=29"></script>
 </body>
 </html>

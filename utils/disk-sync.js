@@ -1,35 +1,11 @@
-/**
- * round132 · 编辑落盘同步（disk-sync）
- *
- * 背景（用户报的 bug）：
- *   详情弹窗 → 编辑 → 「刮削并填入」→ 保存，界面上标题变了，但**磁盘文件名没变**，
- *   而且没有任何提示。更糟的是下一次扫描会把标题按文件名重新推导，
- *   用户的手改被冲回去（实测 `_r132-repro.js`：改完是「刮削填入的新标题」，
- *   跑一次 processSingleFile 后变回「TEST 999」，同时那个错标题还被写进了 NFO）。
- *
- * 原则（用户要求）：
- *   应用内针对某个对象做的变更，必须直接反映到原文件上 —— 不是只活在 SQLite 里。
- *
- * 本模块负责把「库里的状态」落回磁盘，共两件事：
- *   ① 改名：视频文件 + 同名 sidecar（.nfo / .jpg / -poster.jpg），并同步库内 filePath/fileName/cleanName
- *   ② 写 NFO：把库里的标题/简介/片商/日期/导演/系列/女优/标签写回 .nfo
- *
- * 安全纪律：
- *   - 只处理视频类（jav / film / cartoon / anime），漫画/小说是目录结构，不在这里动；
- *   - 源文件不存在（NAS 掉线、移动硬盘没插）→ **跳过改名**，如实回报，不假装成功；
- *   - 目标文件已存在 → 不覆盖，回报冲突原因；
- *   - 改名失败（文件被播放器占用等）→ 捕获异常回报，数据库改动保留但不谎称已落盘；
- *   - 只在本目录内改名，绝不移动文件到其他目录。
- */
-
 'use strict';
 
-const fs = require('fs');
+const { mediaFiles, editFiles, renameFiles } = require('./media-files');
 const path = require('path');
-const config = require('./config');
+const VIDEO_TYPES = new Set(['jav', 'film', 'cartoon', 'anime']);
+const { editNfo } = require('./nfo_utils');
 const { getMovieById, getMovieActresses, db } = require('./db');
 
-const VIDEO_TYPES = new Set(['jav', 'film', 'cartoon', 'anime']);
 
 // round133：真实文件名里有大量「非标准连字符」（U+2011 不断行连字符最常见，
 // 形如 `WAAA‑674`），只认 ASCII `-` 会导致番号前缀认不出来、生成 `WAAA‑674 WAAA‑674 …`
@@ -104,150 +80,43 @@ function stripAvidNoise(title, avid) {
 }
 
 
-function readEditSyncCfg() {
-    const c = config.editSync || {};
-    return {
-        // 总开关：用户没有明确配置时默认开启（这正是用户要求的默认行为）
-        enabled: c.syncToDisk !== false,
-        renameFile: c.renameFile !== false,
-        writeNfo: c.writeNfo !== false
-    };
+function editMetadata(ids, field, update) {
+    return editFiles(db, files => {
+        const result = update();
+        for (const id of ids) syncOneMovie(id, { renameFile: false, fields: [field] }, files);
+        return result;
+    });
 }
 
-/**
- * 把一部影片的库内状态落回磁盘。
- * @param {number|string} id 影片 id
- * @param {Object} opts { renameFile, writeNfo, reason }
- * @returns {{ ok, renamed, oldFileName, newFileName, nfoPath, skipped, error }}
- */
-async function syncOneMovie(id, opts = {}) {
-    const cfg = Object.assign(readEditSyncCfg(), opts);
-    const out = {
-        ok: false,
-        renamed: false,
-        oldFileName: '',
-        newFileName: '',
-        nfoPath: '',
-        skipped: [],
-        error: ''
-    };
-
-    let movie;
-    try {
-        movie = getMovieById.get(id);
-    } catch (e) {
-        out.error = '读取影片失败：' + e.message;
-        return out;
-    }
-    if (!movie) { out.error = '影片不存在'; return out; }
-
-    out.oldFileName = movie.fileName || path.basename(movie.filePath || '');
-    out.newFileName = out.oldFileName;
-
-    const type = movie.type || 'jav';
-    if (!VIDEO_TYPES.has(type)) {
-        out.skipped.push(`类型 ${type} 不是视频文件，磁盘结构不同，跳过落盘`);
-        out.ok = true;
-        return out;
-    }
-    if (!movie.filePath) {
-        out.error = '这条记录没有文件路径';
-        return out;
-    }
-
-    const ext = path.extname(movie.filePath);
-    const dir = path.dirname(movie.filePath);
-    let basePath = movie.filePath;
-    let baseStem = path.basename(movie.filePath, ext);
-
-    // ---------- ① 改名 ----------
-    if (cfg.renameFile !== false) {
-        const stem = planStem(movie.avid, movie.title);
-        if (!stem) {
-            out.skipped.push('没有番号也没有标题，无法生成文件名');
-        } else if (stem === baseStem) {
-            // 名字本来就一致，不需要动
-        } else if (!fs.existsSync(basePath)) {
-            // ★ 这条最重要：源文件不在（NAS 掉线/移动硬盘没插）时绝不能假装改过
-            out.skipped.push('原文件当前不在磁盘上（可能 NAS 掉线或外置盘未连接），已跳过改名');
-        } else {
-            const newPath = path.join(dir, stem + ext);
-            if (fs.existsSync(newPath)) {
-                out.skipped.push(`目标文件名已存在，未覆盖：${stem + ext}`);
-            } else {
-                try {
-                    fs.renameSync(basePath, newPath);
-                    // sidecar 一并改名，否则 NFO / 同名封面会成为孤儿文件
-                    for (const suffix of ['.nfo', '.jpg', '-poster.jpg']) {
-                        const oldSide = path.join(dir, baseStem + suffix);
-                        const newSide = path.join(dir, stem + suffix);
-                        try {
-                            if (fs.existsSync(oldSide) && !fs.existsSync(newSide)) fs.renameSync(oldSide, newSide);
-                        } catch (e) {
-                            out.skipped.push(`sidecar ${suffix} 改名失败：${e.message}`);
-                        }
-                    }
-                    basePath = newPath;
-                    baseStem = stem;
-                    out.renamed = true;
-                    out.newFileName = stem + ext;
-
-                    const newFile = stem + ext;
-                    const { cleanMovieName } = require('./poster-fetcher');
-                    let newClean = baseStem;
-                    try { newClean = cleanMovieName(newFile); } catch (e) { /* 清洗失败就用 stem */ }
-                    db.prepare('UPDATE movies SET filePath = ?, fileName = ?, cleanName = ? WHERE id = ?')
-                        .run(newPath, newFile, newClean, id);
-                } catch (e) {
-                    const reason = /EPERM|EBUSY|EACCES/i.test(e.message)
-                        ? '文件正被其他程序占用（比如播放器还开着）'
-                        : e.message;
-                    out.error = '改名失败：' + reason;
-                }
-            }
+function syncOneMovie(id, opts = {}, pending) {
+    function apply(files) {
+        const movie = getMovieById.get(id);
+        if (!movie) throw new Error('作品不存在');
+        const media = mediaFiles(movie.filePath);
+        const stem = opts.newFileStem ?? (opts.renameFile === false ? media.name : planStem(movie.avid, movie.title) || media.name);
+        if (media.other.has(process.platform === 'win32' ? media.name.toLowerCase() : media.name)) throw new Error('同名作品共用 NFO，请先分开存放');
+        const dest = renameFiles(files, media, stem);
+        const newFileName = path.basename(dest);
+        const renamed = dest !== movie.filePath;
+        if (renamed) {
+            const { cleanMovieName } = require('./poster-fetcher');
+            db.prepare('UPDATE movies SET filePath = ?, fileName = ?, cleanName = ? WHERE id = ?')
+                .run(dest, newFileName, cleanMovieName(newFileName), id);
         }
-    } else {
-        out.skipped.push('已关闭「改写磁盘文件名」');
+        const actresses = getMovieActresses.all(id).map(a => a.name).filter(Boolean);
+        const genres = db.prepare('SELECT t.name FROM movie_tag mt JOIN tags t ON t.id = mt.tagId WHERE mt.movieId = ?')
+            .all(id).map(t => t.name);
+        const poster = media.sides.find(s => !s.nfo);
+        const side = media.sides.find(s => s.nfo);
+        const nfoPath = side && !renamed ? side.source : path.join(media.dir, stem + '.nfo');
+        const fields = opts.fields || ['title', 'originalTitle', 'releaseDate', 'overview', 'producer', 'director', 'serial', 'tags', 'actresses'];
+        files.write(nfoPath, editNfo(nfoPath, { ...movie, actresses, genres,
+            posterPath: poster ? stem + poster.suffix : '' }, poster ? [...fields, 'posterPath'] : fields));
+        return { ok: true, renamed, oldFileName: movie.fileName, newFileName, filePath: dest, nfoPath, skipped: [] };
     }
-
-    // ---------- ② 写 NFO ----------
-    // 用户手工编辑的字段优先级高于旧 NFO，所以这里是无条件重写（不是「只补空」）。
-    // ★ 必须确认目标目录/视频确实在线：generateNfo 会 mkdir -p，
-    //   如果 NAS 掉线时照写，它会在本地凭空建出一整条不存在的目录树。
-    if (cfg.writeNfo !== false && config.export && config.export.enableNfoExport) {
-        if (!fs.existsSync(basePath) || !fs.existsSync(dir)) {
-            out.skipped.push('视频文件不在磁盘上，已跳过写 NFO');
-        } else {
-            try {
-                let actresses = [];
-                try { actresses = (getMovieActresses.all(id) || []).map(a => a.name).filter(Boolean); } catch (e) { }
-                let genres = [];
-                if (movie.genres) genres = String(movie.genres).split(',').map(s => s.trim()).filter(Boolean);
-                if (!genres.length) {
-                    try {
-                        const rows = db.prepare('SELECT t.name FROM movie_tag mt JOIN tags t ON t.id = mt.tagId WHERE mt.movieId = ?').all(id);
-                        genres = rows.map(r => r.name).filter(Boolean);
-                    } catch (e) { }
-                }
-                const { generateNfo } = require('./nfo_utils');
-                const nfoPath = path.join(dir, baseStem + '.nfo');
-                generateNfo(Object.assign({}, movie, {
-                    actresses,
-                    genres,
-                    // 改名后 filePath 已更新，posterPath 用库内缓存图（scanner 同款口径）
-                    posterPath: movie.posterPath || ''
-                }), nfoPath);
-                out.nfoPath = nfoPath;
-            } catch (e) {
-                out.skipped.push('写 NFO 失败：' + e.message);
-            }
-        }
-    } else if (cfg.writeNfo !== false) {
-        out.skipped.push('设置里关闭了 NFO 导出，未写 NFO');
-    }
-
-    out.ok = !out.error;
-    return out;
+    if (pending) return apply(pending);
+    try { return editFiles(db, apply); }
+    catch (e) { return { ok: false, error: e.message, skipped: [] }; }
 }
 
 /**
@@ -306,6 +175,7 @@ function planMigrationTarget(movie) {
 
 module.exports = {
     syncOneMovie,
+    editMetadata,
     planStem,
     planMigrationTarget,
     stripAvidNoise,

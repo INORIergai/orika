@@ -24,9 +24,9 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 OWNER = 'INORIergai'
-REPO = 'local-acgn-app'
+REPO = 'orika'
 BRANCH = 'main'
-TAG = 'v7.0.4'
+TAG = 'v7.0.5'
 # 按脚本位置推导（round24）：不写死开发机绝对路径 —— 换台机器 clone 下来就能直接跑，
 # 也不会把作者的项目目录带进公开仓库。
 # 本脚本要同时兼容两种落点，所以这里做了探测：
@@ -36,7 +36,11 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, '..'))
 PUB = os.path.join(_ROOT, 'git') if os.path.isdir(os.path.join(_ROOT, 'git')) else _ROOT
 GIT = os.environ.get('GIT_EXE') or 'C:/Program Files/Git/cmd/git.EXE'
-COMMIT_MSG = """v7.0.4：封面搜索三处加固（多关键词兜底 / 书名优先 / 闸门双标题）
+COMMIT_MSG = """v7.0.5：本地文件同步、隐私分区与断点续播
+
+删除、改名和海报同步到作品目录，修复剧场分页与暂停续播。桌面渲染支持降级恢复，本版需全量安装。
+
+v7.0.4：封面搜索三处加固（多关键词兜底 / 书名优先 / 闸门双标题）
 
 - utils/poster-fetcher.js：动漫库搜索加「多关键词兜底」——按去装饰、去卷号、取首段、
   截前 12 字逐级放宽地搜，首个命中即停。长尾标题（如带 [720P x264] 装饰符的）
