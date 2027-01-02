@@ -1,5 +1,10 @@
 # 桌面版打包说明（Electron）
 
+## 双界面发布验收
+
+沉浸剧场（`stage.html`）和经典工作台（`library.html`）都是正式入口。每次迭代先列出两边受影响的流程，再按 [双界面迭代与验收计划](../docs/ORIKA-dual-ui.md) 验收。执行 `node packaging/prepare-export.js` 后核对两个页面的资源检查结果，再运行隔离回归测试。发布说明需要说明两个界面的入口与本次变化。
+
+
 把整个媒体库做成一个**双击就能用的 exe**。产物不再需要 Node、Docker、浏览器。
 
 ```

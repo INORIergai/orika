@@ -1,6 +1,6 @@
 {
   "name": "local-movie-library",
-  "version": "7.0.5",
+  "version": "7.1.0",
   "description": "ORIKA · 私人媒体中心",
   "main": "server.js",
   "dependencies": {

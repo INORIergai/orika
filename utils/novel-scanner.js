@@ -20,7 +20,6 @@ const crypto = require('crypto');
 const {
   db,
   getAllMovies,
-  deleteMovieByPath,
   upsertMovie,
   getMovieByPath,
   updateMovieRelations,
@@ -422,13 +421,7 @@ async function startNovelQuickScan() {
 
     try { cleanStoredTitles(db, ['novel'], s => console.log('[小说扫描] ' + s)); } catch (e) { /* 不阻塞 */ }
 
-    if (deletedPaths.length) {
-      for (const lostPath of deletedPaths) {
-        try { deleteMovieByPath.run(lostPath); } catch (e) { /* 忽略 */ }
-      }
-      novelScanStatus.stats.removed = deletedPaths.length;
-      console.log(`[小说扫描] 清理失效记录 ${deletedPaths.length} 条`);
-    }
+    novelScanStatus.stats.missing = deletedPaths.length; // 供重新定位，保留原记录
 
     novelScanStatus.phase = 'done';
     novelScanStatus.running = false;
@@ -455,6 +448,7 @@ function getNovelScanStatus() {
 }
 
 module.exports = {
+  NOVEL_EXTENSIONS,
   startNovelQuickScan,
   getNovelScanStatus,
   processSingleNovelFile,

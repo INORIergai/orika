@@ -667,7 +667,7 @@ async function startFullScan() {
     scanStatus.total = allFiles.length;
 
     // 逐个处理
-    const existingPaths = new Set(getAllMovies.all().map(m => m.filePath));
+    const existingPaths = new Set(getAllMovies.all().filter(m => (m.type || 'jav') === 'jav').map(m => m.filePath));
 
     for (let i = 0; i < allFiles.length; i++) {
       scanStatus.current = i + 1;
@@ -929,7 +929,7 @@ async function startLibraryQuickScan(type) {
     const deletedPaths = Array.from(existingPaths).filter(p => !allFiles.includes(p));
 
     fresh.total = newFiles.length;
-    console.log(`[${label}扫描] 共 ${allFiles.length} 个文件，新增 ${newFiles.length} 个，删除 ${deletedPaths.length} 个`);
+    console.log(`[${label}扫描] 共 ${allFiles.length} 个文件，新增 ${newFiles.length} 个，未发现 ${deletedPaths.length} 个`);
 
     for (let i = 0; i < newFiles.length; i++) {
       fresh.current = i + 1;
@@ -943,18 +943,11 @@ async function startLibraryQuickScan(type) {
       await new Promise(r => setTimeout(r, config.network?.requestInterval || 800));
     }
 
-    let removed = 0;
-    for (const lostPath of deletedPaths) {
-      if (fs.existsSync(lostPath)) continue;
-      try {
-        deleteMovieByPath.run(lostPath);
-        removed++;
-      } catch (e) { }
-    }
+    fresh.stats.missing = deletedPaths.length; // 保留失联记录供重新定位，避免丢失进度和收藏
 
-    console.log(`[${label}扫描] 完成！新增 ${newFiles.length} 个，删除 ${removed} 个`);
+    console.log(`[${label}扫描] 完成！新增 ${newFiles.length} 个，未发现 ${deletedPaths.length} 个`);
     fresh.stats.added = newFiles.length;
-    fresh.stats.removed = removed;
+    fresh.stats.removed = 0;
     fresh.stats.filesSeen = allFiles.length;
   } finally {
     fresh.running = false;

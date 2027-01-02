@@ -372,18 +372,22 @@
     }
 
     /* ---------------- 批量移出 ---------------- */
-    function openRemoveDialog() {
+    async function openRemoveDialog() {
         var ids = Array.from(selected());
         if (!ids.length) { notify('还没选东西', '先勾选要删除的作品'); return; }
+        var preview;
+        try { preview = await previewRemoval(ids); }
+        catch (e) { notify('无法预览', e.message); return; }
         openDialog({
             title: '从磁盘删除作品',
-            body: '<div class="cbd-warn">将永久删除所选 ' + ids.length + ' 部作品的原文件、同名海报和 NFO，以及对应的收藏和进度。此操作不可恢复。</div>',
+            body: '<div class="cbd-warn">' + esc(preview.summary) + '。将永久删除下列文件，并移除收藏和进度。</div>' +
+                '<pre tabindex="0" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:38vh;overflow:auto">' + esc(preview.paths) + '</pre>',
             actions: [
                 {
                     label: '从磁盘删除', cls: 'btn-danger',
                     onClick: function () {
                         if (!window.confirm('确定永久删除所选作品和关联文件？')) return false;
-                        runBatch('remove', { ids: ids, deleteFiles: true });
+                        runBatch('remove', { ids: ids, deleteFiles: true, revision: preview.revision });
                     }
                 },
                 { label: '取消', cls: 'btn-secondary' }

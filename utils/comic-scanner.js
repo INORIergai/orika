@@ -29,7 +29,6 @@ const crypto = require('crypto');
 const {
   db,
   getAllMovies,
-  deleteMovieByPath,
   upsertMovie,
   getMovieByPath,
   updateMovieRelations,
@@ -526,13 +525,7 @@ async function startComicQuickScan() {
     try { cleanStoredTitles(db, ['comic'], s => console.log('[漫画扫描] ' + s)); } catch (e) { /* 不阻塞 */ }
 
     // 删除失效记录
-    if (deletedPaths.length) {
-      for (const lostPath of deletedPaths) {
-        try { deleteMovieByPath.run(lostPath); } catch (e) { /* 忽略单条失败 */ }
-      }
-      comicScanStatus.stats.removed = deletedPaths.length;
-      console.log(`[漫画扫描] 清理失效记录 ${deletedPaths.length} 条`);
-    }
+    comicScanStatus.stats.missing = deletedPaths.length; // 供重新定位，保留原记录
 
     comicScanStatus.phase = 'done';
     comicScanStatus.running = false;
@@ -561,6 +554,7 @@ function getComicScanStatus() {
 }
 
 module.exports = {
+  COMIC_EXTENSIONS,
   startComicQuickScan,
   getComicScanStatus,
   processSingleComic,

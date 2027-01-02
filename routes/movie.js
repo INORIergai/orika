@@ -180,10 +180,16 @@ router.post('/batch', async (req, res) => {
             return res.json({ code: 0, msg: '已从 ' + r.changes + ' 条移除该标签', data: { affected: r.changes } });
         }
 
-        if (action === 'remove') {
+        if (action === 'remove-preview' || action === 'remove') {
+            if (!Array.isArray(body.ids) || ids.length !== body.ids.length)
+                throw new Error('选择有重复或无效条目，或超过了 500 部。请重新选择。');
+            if (action === 'remove-preview') {
+                const { files, revision } = deletionPlan(ids, body.expectedPath);
+                return res.json({ code: 0, data: { files, revision } });
+            }
             if (body.deleteFiles !== true)
                 return res.json({ code: -1, msg: '请先确认删除磁盘文件' });
-            return res.json(removeMovies(ids));
+            return res.json(removeMovies(ids, body));
         }
 
         /* ⑥ 批量刮削/修复封面：异步跑，进度挂任务中心 */
@@ -1668,6 +1674,53 @@ router.post('/:id/poster-health/repair', async (req, res) => {
 
 
 // 获取影片详情
+// 公开片库只按磁盘实际状态检查；不读取或返回私密分区。
+const publicRoots = { film: 'filmFolders', cartoon: 'cartoonFolders', novel: 'novelFolders', comic: 'comicFolders' };
+router.get('/maintenance/report', async (req, res) => {
+    try {
+        const rows = db.prepare("SELECT id,type,title,fileName,filePath FROM movies WHERE type IN ('film','cartoon','novel','comic') AND (? IS NULL OR id=?)").all(req.query.id ?? null, req.query.id ?? null);
+        const groups = new Map();
+        const { findLocalCover } = require('../utils/nfo_utils');
+        for (let i = 0; i < rows.length; i++) {
+            const m = rows[i];
+            if (i % 32 === 0) await new Promise(resolve => setImmediate(resolve));
+            try {
+                const stat = await fs.promises.stat(m.filePath);
+                if (!stat.isFile()) throw new Error('路径不是文件');
+                m.noCover = !findLocalCover(m.filePath);
+                if (!stat.size) continue;
+                const key = [m.type, stat.size, m.fileName.toLowerCase()].join('|');
+                const first = groups.get(key);
+                if (first) m.duplicate = first.duplicate = true;
+                else groups.set(key, m);
+            } catch { m.missing = true; }
+        }
+        res.json({ code: 0, total: rows.length, data: rows.filter(m =>
+            (m.missing || m.noCover || m.duplicate || String(m.id) === req.query.id) &&
+            (!req.query.id || String(m.id) === req.query.id)) });
+    } catch (e) { res.json({ code: -1, msg: e.message }); }
+});
+
+router.post('/:id/relocate', (req, res) => {
+    try {
+        const m = getMovieById.get(req.params.id);
+        const { expectedPath, filePath } = req.body || {};
+        if (!m || !Object.hasOwn(publicRoots, m.type) || expectedPath !== m.filePath)
+            throw new Error('作品已变化，请刷新');
+        if (fs.lstatSync(m.filePath, { throwIfNoEntry: false })) throw new Error('原文件仍在，已取消重新定位');
+        if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw new Error('请填写完整文件路径');
+        const dest = fs.realpathSync.native(filePath);
+        mediaFiles(dest, [publicRoots[m.type]]);
+        if (path.extname(dest).toLowerCase() !== path.extname(m.filePath).toLowerCase() ||
+            (m.fileSize > 0 && fs.statSync(dest).size !== m.fileSize)) throw new Error('文件格式或大小与原记录不符');
+        if (db.prepare('SELECT 1 FROM movies WHERE filePath=? COLLATE NOCASE').get(dest))
+            throw new Error('该文件已经入库，不能覆盖现有记录');
+        const name = path.basename(dest);
+        db.prepare('UPDATE movies SET filePath=?, fileName=?, cleanName=? WHERE id=?').run(dest, name, cleanMovieName(name), m.id);
+        res.json({ code: 0, msg: '已关联新路径，收藏与进度保留' });
+    } catch (e) { res.json({ code: -1, msg: e.message }); }
+});
+
 router.get('/:id', (req, res) => {
     try {
         const item = getMovieById.get(req.params.id);
@@ -2445,11 +2498,32 @@ router.post('/batch-rename', async (req, res) => {
         if (!items.length) return res.json({ code: -1, msg: '没有需要重命名的影片' });
         if (items.length > 500) return res.json({ code: -1, msg: '单次最多 500 部，请分批操作' });
 
+        const { sanitizeRenameStem } = require('../utils/rename-service');
+        const destinations = new Map();
+        const plans = items.map(item => {
+            try {
+                const m = getMovieById.get(item.id);
+                if (!m || (item.expectedPath !== undefined && item.expectedPath !== m.filePath))
+                    throw new Error('原路径已变化，请重新预览');
+                const media = mediaFiles(m.filePath);
+                const stem = sanitizeRenameStem(item.newName);
+                const dest = require('../utils/media-files').renameFiles(null, media, stem);
+                const key = path.join(media.dir, stem).toLowerCase();
+                const plan = { id: m.id, code: 0, dest, source: m.filePath };
+                if (destinations.has(key)) {
+                    const conflict = { code: -1, msg: '所选作品的目标名称重复' };
+                    Object.assign(destinations.get(key), conflict);
+                    Object.assign(plan, conflict);
+                } else destinations.set(key, plan);
+                return plan;
+            } catch (e) { return { id: item?.id, code: -1, msg: e.message }; }
+        });
+        if (body.preview === true) return res.json({ code: 0, data: { results: plans } });
         const results = [];
         let success = 0, unchanged = 0, failed = 0;
-        for (const it of items) {
-            const id = it ? it.id : null;
-            const r = await renameOneMovie(id, it ? it.newName : '', undefined);
+        for (const [i, it] of items.entries()) {
+            const id = it?.id;
+            const r = plans[i].code ? plans[i] : await renameOneMovie(id, it.newName, undefined);
             results.push({ id, code: r.code, msg: r.msg, fileName: (r.data && r.data.fileName) || '' });
             if (r.code === 0) {
                 if (r.msg === '名称未改变') unchanged++; else success++;
@@ -2465,15 +2539,28 @@ router.post('/batch-rename', async (req, res) => {
 });
 
 // 删除文件（从磁盘删除）
-function removeMovies(ids, expectedPath) {
+function deletionPlan(ids, expectedPath) {
     const rows = ids.map(id => getMovieById.get(id));
     if (rows.some(m => !m)) throw new Error('作品不存在，请刷新片库');
     if (expectedPath !== undefined && rows[0].filePath !== expectedPath)
         throw new Error('作品路径已变化，请重新确认');
     const targets = rows.flatMap(m => {
         const media = mediaFiles(m.filePath);
-        return [...media.sides.map(s => s.source), media.file];
+        return [media.file, ...media.sides.map(s => s.source).sort()];
     });
+    const files = targets.map(file => {
+        const { size, mtimeMs, ino } = fs.statSync(file);
+        return { path: toHostPath(file) || file, size, mtimeMs, ino };
+    });
+    const revision = require('crypto').createHash('sha256').update(JSON.stringify([targets, files])).digest('hex');
+    return { rows, targets, files, revision };
+}
+
+function removeMovies(ids, { expectedPath, revision } = {}) {
+    const plan = deletionPlan(ids, expectedPath);
+    if (revision !== undefined && revision !== plan.revision)
+        throw new Error('预览后文件发生变化，未删除。请重新核对。');
+    const { rows, targets } = plan;
     editFiles(db, files => {
         for (const file of targets) files.remove(file);
         clearMovieRelations(ids);
@@ -2489,7 +2576,7 @@ function removeMovies(ids, expectedPath) {
 
 router.delete('/:id', (req, res) => {
     try {
-        res.json(removeMovies([req.params.id], req.body?.expectedPath));
+        res.json(removeMovies([req.params.id], req.body || {}));
     } catch (e) {
         res.json({ code: -1, msg: e.message });
     }

@@ -11,8 +11,8 @@ import subprocess
 
 OWNER = 'INORIergai'
 REPO = 'orika'
-VER = '7.0.5'
-TAG = 'v7.0.5'
+VER = '7.1.0'
+TAG = 'v7.1.0'
 # 按脚本位置推导（round24）：与 _r23-publish.py 同理，不写死开发机绝对路径。
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, '..'))
@@ -90,7 +90,25 @@ def asset_path(name, subs):
     return None
 GIT = os.environ.get('GIT_EXE') or 'C:/Program Files/Git/cmd/git.EXE'
 
-BODY = """ORIKA · 私人媒体中心
+BODY = """## ORIKA 7.1.0 · 双界面私人媒体中心
+
+[观看 45 秒横屏宣传片](https://github.com/INORIergai/orika/releases/download/v7.1.0/ORIKA-7.1.0.mp4) · [Windows x64 安装版](https://github.com/INORIergai/orika/releases/download/v7.1.0/CinemaVault-Setup-7.1.0.exe) · [便携版](https://github.com/INORIergai/orika/releases/download/v7.1.0/CinemaVault-Portable-7.1.0.exe)
+
+- **沉浸剧场**默认打开。浏览海报墙、随机选片、接着上次播放。空片库可直接进入导入流程。详情页提示文件失联或本地封面缺失。
+- **经典工作台**支持选择目录、预览和扫描影视、动漫、小说、漫画。批量改名前检查冲突。片库维护可生成封面、重新定位失联作品并保留收藏与进度。同名同大小只标为疑似重复，不自动删除。
+- 两个界面共用片库与本地视频进度。私密分区默认隐藏，用户可主动开启。隐藏不等于加密。
+- **请先备份媒体及资料。** 单项和批量删除都会列出文件，确认后永久删除原件及清单中的关联文件。改名同步同名封面和 NFO。上传和生成的海报写入原目录，随笔以明文保存到 NFO。
+- 文件移到同类已配置目录后，请在再次扫描前重新定位。已入库的目标不会被覆盖。
+
+本次更新了桌面主进程和目录选择器，请使用完整 Windows x64 包。为兼容已有安装和更新识别，文件名及数据目录保留 CinemaVault。程序未签名。Android 版本独立，本次未更新。
+
+验证覆盖打包目录的 16 组隔离回归，以及独立 Electron 启动、导入和返回剧场。系统文件夹选择器用模拟对话框验证。
+
+## 历史版本
+
+ORIKA · 私人媒体中心
+
+默认打开沉浸剧场，适合浏览海报墙、随机选片和继续观看。通过顶栏可以切换到经典工作台，管理扫描目录、编辑资料和批量整理文件。两个界面共用片库和原文件。
 
 ## v7.0.5 · 本地文件、隐私与续播
 

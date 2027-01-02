@@ -164,6 +164,25 @@ function syncMissingProdDeps() {
     }
 }
 
+// 两个界面独立加载。导出时核对互跳入口、主脚本和页面引用的本地资源。
+function checkInterfaces(publicDir) {
+    for (const [page, other, entry] of [
+        ['stage.html', 'library.html', 'stage/stage.js'],
+        ['library.html', 'stage.html', 'js/app.js']
+    ]) {
+        const html = fs.readFileSync(path.join(publicDir, page), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+        const assets = Array.from(html.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"'?#]+)\.(js|css)\b/gi),
+            m => m[1] + '.' + m[2]).filter(name => !/^(?:https?:)?\/\//i.test(name));
+        if (!html.includes(`href="${other}"`) || !assets.includes(entry) || !assets.includes('js/file-preview.js')
+            || (page === 'library.html' && ['js/media-import.js', 'js/library-health.js'].some(file => !assets.includes(file))))
+            throw new Error(page + ' 缺少双界面切换入口或关键脚本');
+        for (const name of assets) {
+            if (!fs.existsSync(path.join(publicDir, name))) throw new Error(page + ' 缺少资源 ' + name);
+        }
+        console.log('  ✓ ' + page + ' · ' + assets.length + ' 个本地脚本与样式');
+    }
+}
+
 function main() {
     console.log('清理旧导出（保留 node_modules）...');
     fs.mkdirSync(DST, { recursive: true });
@@ -171,6 +190,7 @@ function main() {
 
     console.log('复制白名单目录/文件 ...');
     for (const d of COPY_DIRS) copyDir(path.join(SRC, d), path.join(DST, d));
+    checkInterfaces(path.join(DST, 'public'));
     syncMissingProdDeps();
     for (const f of COPY_FILES) {
         const s = path.join(SRC, f);
@@ -257,6 +277,8 @@ function main() {
         '',
         '本地优先的私人媒体库：影片 / 动漫 / 漫画 / 小说四合一，自动扫描、刮削元数据与海报，',
         '自带阅读器、播放器、播放列表、新作监视、年度报告等模块。',
+        '',
+        '默认打开沉浸剧场（stage.html）。顶栏可切换到经典工作台（library.html），两边共用同一片库与原文件。',
         '',
         '## 特性',
         '',

@@ -77,17 +77,11 @@ function findLocalCover(videoPath) {
     // 里，这份 poster.jpg 只属于其中一部影片，谁都能认领的话就会出现
     // 「几百部影片共用同一张封面」。只有在单影片目录里才让它生效。
     const dirCandidates = ['poster.jpg', 'folder.jpg', 'fanart.jpg', 'cover.jpg'];
-    const candidates = isSingleVideoDir(dir, videoPath)
-        ? stemCandidates.concat(dirCandidates)
-        : stemCandidates;
-
-    for (const name of candidates) {
-        const fullPath = path.join(dir, name);
-        if (fs.existsSync(fullPath)) {
-            return fullPath;
-        }
-    }
-    return null;
+    const first = names => names.map(name => path.join(dir, name)).find(file => fs.existsSync(file));
+    const local = first(stemCandidates);
+    if (local) return local;
+    const shared = first(dirCandidates);
+    return shared && isSingleVideoDir(dir, videoPath) ? shared : null;
 }
 
 /**

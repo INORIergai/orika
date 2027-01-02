@@ -120,14 +120,22 @@
         paintMovieProgress();
     }
 
-    async function saveProgress(movieId, position, duration) {
+    let pendingSave = Promise.resolve();
+    function saveProgress(movieId, position, duration) {
+        if (!Number.isFinite(duration) || !Number.isFinite(position) || duration <= 0 || position <= 0) return;
+        pendingSave = pendingSave.then(() => writeProgress(movieId, position, duration));
+        return pendingSave;
+    }
+
+    async function writeProgress(movieId, position, duration) {
         try {
             const res = await fetch(`/api/movie/progress/${movieId}`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ position, duration })
+                body: JSON.stringify({ position, duration }), keepalive: true
             });
             const data = await res.json();
+            if (data.code !== 0) return;
             if (data.data && data.data.completed) {
                 delete window.progressMap[movieId];
             } else if (duration > 0) {
@@ -138,11 +146,15 @@
     }
 
     async function resumeProgress(video, movieId) {
+        const session = video.localSession = { movieId, ready: false };
         try {
+            await pendingSave;
+            if (video.localSession !== session) return;
             const res = await fetch(`/api/movie/progress/${movieId}`);
             const data = await res.json();
-            if (data.code === 0 && data.data && data.data.position > 30) {
+            if (data.code === 0 && data.data && data.data.position > 0) {
                 const apply = () => {
+                    if (video.localSession !== session || video.currentTime > 2 || data.data.position >= video.duration * 0.95) return;
                     if (data.data.duration > 0 && video.duration > 0 &&
                         Math.abs(data.data.duration - video.duration) / video.duration > 0.2) {
                         return; // 影片时长对不上（换源等），不跳
@@ -154,6 +166,7 @@
                 else video.addEventListener('loadedmetadata', apply, { once: true });
             }
         } catch (e) { /* 静默 */ }
+        finally { session.ready = true; }
     }
 
     // ================= 女优 / 标签档案页眉 =================

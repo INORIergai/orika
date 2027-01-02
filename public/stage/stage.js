@@ -587,7 +587,7 @@
           applyPrivacyLock(true, true);
         } else if (privacyLock.backendProtected.jav || privacyLock.backendProtected.anime) {
           openVaultUnlockModal();
-        } else if (confirm('开启私密空间？剧场和原版工作台将显示私密分区，随时可以再次隐藏。')) {
+        } else if (confirm('开启私密空间？剧场和经典工作台将显示私密分区，随时可以再次隐藏。')) {
           applyPrivacyLock(false, true);
         }
       };
@@ -942,23 +942,7 @@
       let list = Array.isArray(d.data) ? d.data : [];
       if (privacyLock.locked) list = list.filter(m => !isPrivateItem(m));
 
-      // 若当前非私密分类本地为空（例如已上锁的「全部」，或尚未下载本地文件的番剧/电影/漫画/小说），自动无缝切换为实时在线直看主舞台！
-      if (!append && list.length === 0 && canOnline) {
-        state.isOnlineShowcase = true;
-        $('stripCounter').textContent = '本地暂无作品，正在接入实时在线内容…';
-        const onlineList = await fetchOnlineShowcase(state.type);
-        if (onlineList.length > 0) {
-          state.items = onlineList;
-          state.total = onlineList.length;
-          state.activeIdx = 0;
-          if ($('stripLabel')) $('stripLabel').textContent = `▶ 在线直看 · 当前分类自动呈现全网即播内容（${onlineList.length} 部，无需等待下载）`;
-          renderHero();
-          renderFilmstrip(true);
-          if (state.mode === 'wall') renderWall();
-          return;
-        }
-      }
-
+      // 空片库保留本地入口，用户仍可主动选择在线直看。
       state.isOnlineShowcase = false;
       state.total = Number(d.total ?? list.length);
       state.items = append ? state.items.concat(list) : list;
@@ -974,7 +958,7 @@
       $('heroInfo').innerHTML = `
         <div class="eyebrow-pill">连接提示</div>
         <h1 class="hero-title">暂未读取到片库数据</h1>
-        <p class="hero-overview">${esc(err.message)}。请确认本地服务已运行，或点击「原版工作台」查看状态。</p>
+        <p class="hero-overview">${esc(err.message)}。请确认本地服务已运行，或点击「经典工作台」查看状态。</p>
       `;
     }
   }
@@ -993,12 +977,39 @@
     const isRead = catType === 'comic' || catType === 'novel';
     const readKind = catType === 'comic' ? 'manga' : 'novel';
     const label = typeText(catType);
+    $('bgPosterLayer').style.backgroundImage = 'none';
+    if (state.filter !== 'all') {
+      box.innerHTML = '';
+      info.innerHTML = '<h1 class="hero-title">没有符合条件的作品</h1><button class="btn-play" id="emptyResetFilter">清除筛选</button>';
+      $('emptyResetFilter').onclick = () => {
+        state.filter = $('wallFilterSelect').value = 'all';
+        loadLibrary(false);
+      };
+      return;
+    }
+    if (catType === 'all') {
+      info.innerHTML = `
+        <div class="eyebrow-pill">ORIKA · 本地片库</div>
+        <h1 class="hero-title">把收藏带进剧场</h1>
+        <p class="hero-overview">从一个文件夹开始。先在经典工作台预览电影、番剧、漫画或小说，确认导入后就能回到这里浏览。</p>
+        <div class="cta-row">
+          <a id="firstImport" class="btn-play" style="text-decoration:none" href="library.html?import=film">添加媒体文件夹</a>
+          <button class="btn-soft" id="emptyGoOnlineBtn">先看在线内容</button>
+        </div>`;
+      box.classList.remove('is-landscape', 'is-square');
+      box.innerHTML = '<div class="poster-fallback empty-bridge-card"><div class="eb-glyph">ORIKA</div><div class="eb-title">私人媒体中心</div><div class="eb-sub">电影 · 番剧 · 漫画 · 小说</div></div>';
+      $('stripCounter').textContent = '0 / 0';
+      $('stripLabel').textContent = '导入完成后，作品将显示在这里';
+      $('emptyGoOnlineBtn').onclick = () => { state.onlineStageMode = true; loadLibrary(false); };
+      return;
+    }
     info.innerHTML = `
-      <div class="eyebrow-pill">${esc(label)} · 书架与在线联动</div>
+      <div class="eyebrow-pill">${esc(label)} · 本地片库</div>
       <h1 class="hero-title">本地${esc(label)}库暂未扫入作品</h1>
       <p class="hero-overview" id="emptyCatDesc">正在检测本地配置目录与在线阅读进度…</p>
       <div class="cta-row" style="margin-top:14px;">
-        <button class="btn-play" id="emptyScanCatBtn">立即扫描本地${esc(label)}</button>
+        ${PRIVATE_TYPES.has(catType) ? '' : `<a class="btn-play" style="text-decoration:none" href="library.html?import=${catType}">添加${esc(label)}文件夹</a>`}
+        <button class="btn-soft" id="emptyScanCatBtn">重新扫描</button>
         <button class="btn-soft" id="emptyGoOnlineBtn">${isRead ? `前往在线${esc(label)}大厅 →` : '前往在线片源大厅 →'}</button>
         <button class="btn-soft" id="emptyBackAllBtn">回到全部片库</button>
       </div>
@@ -1794,7 +1805,7 @@
       return;
     }
     if (!m.filePath) {
-      toast('缺少本地文件路径，请在原版工作台打开');
+      toast('缺少本地文件路径，请在经典工作台打开');
       return;
     }
 
@@ -3183,7 +3194,26 @@
   applyPalette(localStorage.getItem('orika_stage_palette') || 'twilight');
   (async function init() {
     await initPrivacyLock();
+    const imported = new URLSearchParams(location.search).get('imported');
+    if (['film', 'cartoon', 'comic', 'novel'].includes(imported)) {
+      state.type = imported;
+      state.sort = $('wallSortSelect').value = 'recent';
+      document.querySelectorAll('#typeBar .type-btn').forEach(b => b.classList.toggle('active', b.dataset.type === imported));
+    }
     await loadProgressMap();
     await loadLibrary(false);
+    const focus = Number(new URLSearchParams(location.search).get('focus'));
+    if (Number.isSafeInteger(focus) && focus > 0) {
+      let index = state.items.findIndex(m => m.id === focus);
+      if (index < 0) {
+        const result = await fetch('/api/movie/' + focus).then(r => r.json()).catch(() => null);
+        const m = result?.data;
+        if (!['film','cartoon','novel','comic'].includes(m?.type) || m.type !== imported) return;
+        index = state.items.push(m) - 1;
+        renderFilmstrip();
+        renderWall();
+      }
+      selectIndex(index);
+    }
   })();
 })();

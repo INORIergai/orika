@@ -125,7 +125,8 @@
             <button class="btn-play" id="switchToEditBtn" style="height:34px;font-size:12px;padding:0 16px;">✎ 编辑元数据</button>
             <button class="btn-soft" id="infoCoverStudioBtn" style="height:34px;font-size:12px;">🖼 换封面</button>
             <button class="btn-soft" id="infoRescrapeBtn" style="height:34px;font-size:12px;">↻ 增量重刮</button>
-            <button class="btn-soft" id="infoRenameBtn" style="height:34px;font-size:12px;">重命名</button>
+            ${['film','cartoon','novel','comic'].includes(movie.type) && Number.isInteger(+movie.id) ? `<a class="btn-soft" style="height:34px;font-size:12px" id="infoHealth" href="library.html?health=${+movie.id}">片库维护</a>` : ''}
+            <button class="btn-soft" id="infoRenameBtn"  style="height:34px;font-size:12px;">重命名</button>
             <button class="btn-soft" id="copyPathBtn" style="height:34px;font-size:12px;">复制路径</button>
           </div>
           <button class="btn-soft danger-soft" id="infoDeleteBtn" style="height:34px;font-size:12px;">删除本地文件</button>
@@ -174,6 +175,12 @@
           btn.textContent = '↻ 增量重刮';
         }
       };
+      const health = $('infoHealth');
+      if (health) fetch('/api/movie/maintenance/report?id=' + movie.id).then(r => r.json()).then(d => {
+        const row = d.data?.[0];
+        if (row?.missing) health.textContent = '找不到文件 · 重新定位';
+        else if (row?.noCover) health.textContent = '缺少封面 · 修复';
+      }).catch(() => {});
       $('infoRenameBtn').onclick = async () => {
         const btn = $('infoRenameBtn');
         let input = $('infoRenameInput');
@@ -220,20 +227,14 @@
         }
       };
       $('infoDeleteBtn').onclick = async () => {
-        if (!confirm(`确定从磁盘删除以下作品及同名海报、NFO？\n${movie.hostPath || movie.filePath}\n此操作不可恢复。`)) return;
         const btn = $('infoDeleteBtn');
         btn.disabled = true;
         try {
-          const r = await fetch(`/api/movie/${movie.id}`, {
-            method: 'DELETE', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ expectedPath: movie.filePath })
-          });
-          const d = await r.json();
-          if (d.code !== 0) return api.toast(d.msg || '删除失败');
+          if (!await confirmMovieRemoval(movie)) return;
           overlay.classList.remove('open');
           api.toast('已从磁盘删除');
           api.reloadLibrary();
-        } catch (_) { api.toast('删除请求失败'); }
+        } catch (e) { api.toast(e.message || '删除请求失败'); }
         finally { btn.disabled = false; }
       };
     } else {

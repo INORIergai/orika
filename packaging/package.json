@@ -1,6 +1,6 @@
 {
   "name": "cinema-vault-desktop",
-  "version": "7.0.5",
+  "version": "7.1.0",
   "description": "ORIKA · 私人媒体中心 桌面版",
   "main": "main.js",
   "author": {
@@ -32,6 +32,7 @@
     },
     "files": [
       "main.js",
+      "media-preload.js",
       "incremental-switch.js",
     "cache-migrate.js",
       "build/icon.png",

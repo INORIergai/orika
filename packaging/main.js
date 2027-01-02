@@ -24,7 +24,7 @@
  */
 'use strict';
 
-const { app, BrowserWindow, shell, dialog, Menu, screen, Tray, globalShortcut, nativeImage, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, shell, dialog, ipcMain, Menu, screen, Tray, globalShortcut, nativeImage, powerSaveBlocker } = require('electron');
 const { spawn } = require('child_process');
 const http = require('http');
 const net = require('net');
@@ -1332,6 +1332,8 @@ function ensureConfig(port) {
         cfg = base;
         cfg.scanFolders = [];
         cfg.animeFolders = [];
+        cfg.filmFolders = [];
+        cfg.cartoonFolders = [];
         cfg.comicFolders = [];
         cfg.novelFolders = [];
         cfg.lan = Object.assign({}, base.lan, { host: '', port });
@@ -1886,6 +1888,15 @@ function scheduleSaveWinState() {
 }
 
 /* ---------------------------------------------------------------- 窗口 */
+ipcMain.handle('orika:choose-media-directory', async event => {
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame)
+        return null;
+    const url = new URL(event.senderFrame.url);
+    if (url.origin !== BASE || url.pathname !== '/library.html') return null;
+    const result = await dialog.showOpenDialog(win, { title: '选择媒体文件夹', properties: ['openDirectory'] });
+    return result.canceled ? null : result.filePaths[0];
+});
+
 function createWindow() {
     mainWinCreated = true;   // round55：主窗口开始创建即置位（window-all-closed 守卫依据）
     const saved = loadWinState();
@@ -1904,6 +1915,7 @@ function createWindow() {
             contextIsolation: true,
             nodeIntegration: false,
             spellcheck: false,
+            preload: path.join(__dirname, 'media-preload.js'),
             // 首帧就按上次的缩放渲染，避免「先 100% 再跳一下」
             zoomFactor: initialZoom,
         },
@@ -2340,8 +2352,8 @@ if (!app.requestSingleInstanceLock()) {
                     message: '首次启动已完成初始化',
                     detail:
                         '默认不设密码，直接就能用。建议先做两件事：\n\n' +
-                        '1. 「设置 → 📂 扫描路径」添加你的影片 / 动漫 / 漫画 / 小说文件夹，' +
-                        '然后点右上角「开始扫描」。\n\n' +
+                        '1. 在沉浸剧场点击「添加媒体文件夹」，到经典工作台预览并确认导入。' +
+                        '以后可以在工作台的「设置 → 扫描路径」继续添加。\n\n' +
                         '2. 如果你会用手机通过局域网访问，' +
                         '建议到「设置 → 🔒 安全与通知」打开访问密码。\n\n' +
                         `数据目录：${DATA_ROOT}`,

@@ -20,13 +20,13 @@ function inside(root, target) {
 }
 
 // 只允许操作已登记的真实媒体文件，缓存目录、链接和扫描根本身不在范围内。
-function mediaFiles(file) {
+function mediaFiles(file, keys = roots) {
   if (!file || !path.isAbsolute(file) || !extensions.has(path.extname(file).toLowerCase()))
     throw new Error('仅支持扫描目录中的本地媒体文件');
   if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile())
     throw new Error('原文件不存在或不是普通文件，请检查磁盘或重新扫描');
   const real = fs.realpathSync.native(file);
-  const allowed = roots.some(k => [].concat(config[k] || []).some(root => {
+  const allowed = keys.some(k => [].concat(config[k] || []).some(root => {
     if (!root || !path.isAbsolute(root) || !inside(root, file)) return false;
     try { return inside(fs.realpathSync.native(root), real); } catch { return false; }
   }));
@@ -102,6 +102,7 @@ function renameFiles(files, media, stem) {
   if (media.other.size && /^(poster|folder|cover|fanart)$/i.test(stem)) throw new Error('目标名称可能与共享海报冲突');
   if (media.other.has(key(stem))) throw new Error('目标名称与同目录其他作品冲突');
   if (media.associated.has(key(stem))) throw new Error('目标名称已有海报或 NFO，请更换名称');
+  if (!files) return next; // 预览与执行共用同一套冲突检查。
   files.move(media.file, next);
   for (const side of media.sides) files.move(side.source, path.join(media.dir, stem + side.suffix));
   return next;

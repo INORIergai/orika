@@ -1,0 +1,36 @@
+#mediaImport {
+  margin:auto; width:min(510px,94vw); max-height:92vh; padding:0;
+  border:1px solid #ffffff24; border-radius:22px; box-shadow:0 20px 90px #0006;
+  background:#16232c; color:#f5f7f5; color-scheme:dark;
+}
+#mediaImport::backdrop { background:#020c16ac; backdrop-filter:blur(9px) }
+#mediaImport [hidden] { display:none!important }
+#importForm { padding:clamp(20px,4vw,32px); font-size:14px }
+#importForm header,#importForm footer,#importForm .import-row { display:flex;align-items:center;justify-content:space-between;gap:10px }
+#importForm header { color:#91cfbf;font-size:12px;letter-spacing:.12em }
+#importForm h2 { margin:14px 0 6px;font-size:25px;color:inherit }
+#importForm p { line-height:1.65;color:#bacad3;margin:0;white-space:pre-wrap;overflow-wrap:anywhere }
+#importForm label { display:block;margin:19px 0 7px;font-weight:600 }
+#importForm :is(input,select,button) { border-radius:10px;font:inherit;padding:11px 13px;border:1px solid #ffffff29;background:#0d1821;color:inherit;min-width:0 }
+#importForm :is(input,select) { width:100% }
+#importForm button { cursor:pointer;flex:none }
+#importForm button:disabled { opacity:.55;cursor:wait }
+#importForm #importClose { padding:2px 9px;font-size:21px;border:0;background:transparent }
+#importForm section { margin:20px 0;padding:13px 15px;border-radius:12px;background:#ffffff0a;font-size:13px }
+#importForm progress { width:100%;accent-color:#94e0c8 }
+#importForm #importSubmit { background:#99e4c9;color:#0c2825;font-weight:650 }
+#importForm a { color:#c1d5df;text-underline-offset:4px }
+#importForm :focus-visible { outline:2px solid #95e6db;outline-offset:3px }
+#importStatus[data-error] { color:#ffb3a5 }
+
+#libraryHealth { margin:auto; width:min(760px,94vw); max-height:86vh; padding:24px; border:1px solid #ffffff25; border-radius:20px; color:#eef6fa; background:#121a24; }
+#libraryHealth::backdrop { background:#030710bc; backdrop-filter:blur(8px); }
+#libraryHealth header, #libraryHealth nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+#libraryHealth h2 { margin-right:auto; font-size:21px; }
+#libraryHealth button, #libraryHealth a { display:inline-block; padding:8px 12px; border:0; background:#ffffff12; color:inherit; border-radius:10px; cursor:pointer; text-decoration:none; font-size:14px; }
+#libraryHealth button:is(:hover,[aria-pressed=true]), #libraryHealth a:hover { background:#9ce8dc; color:#0b2025; }
+#libraryHealth p, #libraryHealth small { display:block; margin:10px 0; color:#b7c5d6; overflow-wrap:anywhere; }
+#libraryHealth section { overflow:auto; max-height:50vh; margin-top:16px; }
+#libraryHealth article { padding:16px 0; border-top:1px solid #ffffff1f; overflow-wrap:anywhere; }
+#libraryHealth article button { margin-right:8px; }
+#libraryHealth input { width:100%; padding:10px; color:inherit; background:#080e16; border:1px solid #ffffff30; border-radius:8px; margin-bottom:10px; }

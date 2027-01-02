@@ -9421,7 +9421,8 @@ function renderSettings(config) {
                 <section class="settings-section" data-group="paths" style="display:none;">
                     <div class="settings-section-head">
                         <h3 class="settings-section-title">📂 扫描路径</h3>
-                        <p class="settings-section-desc">配置六个模块的资源扫描文件夹，修改后需重启服务生效</p>
+                        <p class="settings-section-desc">添加或移除目录后立即生效。移除目录不会删除原文件。</p>
+                        <button type="button" class="btn btn-sm" onclick="openMediaImport('film')">添加文件夹并预览</button>
                     </div>
 
                     <div class="settings-group">
@@ -11050,7 +11051,7 @@ async function addFolder(type) {
         const data = await res.json();
         
         if (data.code === 0) {
-            showNotification('添加成功，重启后生效');
+            showNotification('已添加扫描目录');
             loadSettings();
         } else {
             showNotification(data.msg || '添加失败', 'error');
@@ -11071,7 +11072,7 @@ async function removeFolder(type, folderPath) {
         const data = await res.json();
         
         if (data.code === 0) {
-            showNotification('删除成功，重启后生效');
+            showNotification('已移除扫描目录');
             loadSettings();
         } else {
             showNotification(data.msg || '删除失败', 'error');
@@ -17444,6 +17445,17 @@ function updatePlayerLoopBtn() {
 }
 
 // 在线播放
+function flushLocalProgress(video, close = false) {
+    const session = video.localSession;
+    if (session && !video.ended && (session.ready || video.currentTime > 2)) {
+        window.Features.saveProgress(session.movieId, video.currentTime, video.duration);
+    }
+    if (close && session) {
+        video.localSession = null;
+        video.onpause = video.ontimeupdate = video.onended = null;
+    }
+}
+
 async function playMovieInline(id, options = {}) {
     const movie = await api.getMovieDetail(id);
     if (!movie) return;
@@ -17498,6 +17510,7 @@ async function playMovieInline(id, options = {}) {
 
     const video = document.getElementById('videoPlayer');
     const videoUrl = `/api/movie/stream?path=${encodeURIComponent(movie.filePath)}`;
+    flushLocalProgress(video, true);
     video.src = videoUrl;
     /* v6.9.5：独立播放器窗口需要原始流地址（HLS 的 blob 地址不能跨窗口） */
     window.__cvStream = { url: videoUrl, kind: 'file', movieId: movie.id };
@@ -17515,6 +17528,7 @@ async function playMovieInline(id, options = {}) {
     // 续播：有保存的进度且未看完时自动跳转
     if (window.Features && window.Features.resumeProgress) {
         window.Features.resumeProgress(video, movie.id);
+        video.onpause = () => flushLocalProgress(video);
     }
 
     // round36：弹幕（按文件名匹配弹弹play）
@@ -17524,13 +17538,13 @@ async function playMovieInline(id, options = {}) {
     if (window.PlayerThumb) window.PlayerThumb.load(movie.filePath || '');
 
     // 播放进度更新 + 每15秒保存续播点
-    let lastSaved = 0;
+    let lastSaved = Date.now();
     video.ontimeupdate = () => {
         const progress = (video.currentTime / video.duration) * 100;
         document.getElementById('playerProgressFill').style.width = progress + '%';
         document.getElementById('playerTime').textContent =
             `${formatTime(video.currentTime)} / ${formatTime(video.duration)}`;
-        if (window.Features && window.Features.saveProgress &&
+        if (video.localSession?.ready && !video.paused &&
             Date.now() - lastSaved > 15000 && video.duration > 0) {
             lastSaved = Date.now();
             window.Features.saveProgress(movie.id, video.currentTime, video.duration);
@@ -18147,6 +18161,7 @@ function closePlayer() {
         window.MediaSource.saveProgress(video.currentTime, video.duration);
         window.MediaSource.clearPlayback();
     }
+    flushLocalProgress(video, true);
     const playedMovie = currentPlayerMovie;
     // round182 P0-1：关闭时补写一次在线追番进度（兜住最后 <10 秒未节流上报的部分）
     if (currentPlayerEpisode && video.duration > 0) {
@@ -18203,6 +18218,7 @@ function showVideoPlayer(videoUrl, title = '视频播放', kind = '', startAt = 
         window.currentPlaylistIndex = null;
     }
     const video = document.getElementById('videoPlayer');
+    flushLocalProgress(video, true);
     // round182 P0-1：追番在线播放时把进度写回 episode（此前只更新 UI，追番"继续看"永不动）
     currentPlayerEpisode = Number(episodeId) || 0;
     window.__epLastSave = 0;
@@ -18918,8 +18934,22 @@ async function openBatchRenameDrawer() {
         else if (!suggest) { state = 'skip'; reason = '缺番号也缺标题，无法生成规范名'; }
         else if (suggest === stem) { state = 'same'; reason = '已是规范名'; }
         return { id, oldName: fileName, newName: state === 'ready' ? suggest + ext : '',
-                 state, checked: state === 'ready', done: false, ok: false, reason: '' };
+                 state, checked: state === 'ready', done: false, ok: false, reason };
     });
+    const ready = brnItems.filter(it => it.checked);
+    if (ready.length) {
+        try {
+            const response = await fetch('/api/movie/batch-rename', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ preview: true, items: ready.map(it => ({ id: it.id, newName: brnRowMeta(it.newName).stem })) })
+            }).then(r => r.json());
+            if (response.code !== 0) throw new Error(response.msg);
+            response.data.results.forEach((result, i) => {
+                if (result.code !== 0) Object.assign(ready[i], { checked: false, state: 'skip', reason: result.msg });
+                else ready[i].expectedPath = result.source;
+            });
+        } catch (e) { showNotification('无法预览', e.message); return; }
+    }
     renderBrnList();
     document.getElementById('brnOverlay').classList.add('show');
 }
@@ -18973,7 +19003,7 @@ function renderBrnList() {
                      : `<span class="brn-chip brn-fail">✗ ${escapeHtml(it.reason || '失败')}</span>`)
             : (it.state === 'ready' ? '<span class="brn-chip brn-ready">待改名</span>'
                : it.state === 'same' ? '<span class="brn-chip brn-same">已是规范名</span>'
-               : `<span class="brn-chip brn-skip" title="${escapeHtml(it.reason)}">跳过</span>`);
+               : `<span class="brn-chip brn-skip" title="${escapeHtml(it.reason)}">${escapeHtml(it.reason || "跳过")}</span>`);
         const newNameLine = it.done
             ? (it.ok ? `→ <b style="color:var(--ok);">${escapeHtml(it.newName)}</b>`
                      : '<span style="color:var(--text-muted);">保持原名</span>')
@@ -19009,7 +19039,7 @@ async function applyBatchRename() {
     const items = brnItems.filter(it => it.state === 'ready' && !it.done && it.checked)
         // 后端契约是「不含扩展名的 stem」（与编辑弹窗单片改名同口径），扩展名由后端按原文件补回；
         // 直接把带 .mp4 的整名传过去会变成双重扩展名（xxx.mp4.mp4）
-        .map(it => ({ id: it.id, newName: String(it.newName || '').replace(/\.[^.]+$/, '') }));
+        .map(it => ({ id: it.id, expectedPath: it.expectedPath, newName: String(it.newName || '').replace(/\.[^.]+$/, '') }));
     if (!items.length || brnBusy) return;
     if (!confirm(`确定要重命名选中的 ${items.length} 部影片吗？\n会同步修改磁盘视频、NFO 与同名封面。`)) return;
 
@@ -20751,7 +20781,7 @@ async function savePrivacySettings() {
         prefs[c.dataset.adultItem] = c.checked ? 1 : 0;
     });
     const anyShown = Object.values(prefs).some(v => v === 1);
-    if (anyShown && isAdultNavHidden() && !confirm('开启私密空间？剧场和原版工作台将显示私密分区。')) return;
+    if (anyShown && isAdultNavHidden() && !confirm('开启私密空间？剧场和经典工作台将显示私密分区。')) return;
     // 2) 分入口密码：勾选=上锁（没填密码的新勾选会被拦下），取消勾选=解锁
     const cur = (document.getElementById('sectionCurrent') || { value: '' }).value;
     let changed = 0;
@@ -20939,6 +20969,7 @@ function toggleAdultNav() {
 
 /* ---------- round41：首启功能导览（一次性，启动动画/门禁之后出现） ---------- */
 function maybeShowTour() {
+    if (['health','import'].some(k => new URLSearchParams(location.search).has(k))) return;
     const overlay = document.getElementById('tourOverlay');
     if (!overlay) return;
     let seen = false;
@@ -21570,22 +21601,12 @@ async function doRename(id) {
 async function deleteMovie(id) {
     const movie = currentDetailMovie?.id === id ? currentDetailMovie : currentMovies.find(m => m.id === id);
     if (!movie?.filePath) return showNotification('删除失败', '作品路径不可用，请重新打开详情');
-    if (!confirm(`确定从磁盘删除以下作品及同名海报、NFO？\n${movie.hostPath || movie.filePath}\n此操作不可恢复。`)) return;
     try {
-        const res = await fetch(`/api/movie/${id}`, {
-            method: 'DELETE', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ expectedPath: movie.filePath })
-        });
-        const data = await res.json();
-        
-        if (data.code === 0) {
-            showNotification('删除成功', '文件已删除');
-            closeModal();
-            refreshCurrentList();
-            updateStats();
-        } else {
-            showNotification('删除失败', data.msg);
-        }
+        if (!await confirmMovieRemoval(movie)) return;
+        showNotification('删除成功', '文件已删除');
+        closeModal();
+        refreshCurrentList();
+        updateStats();
     } catch (e) {
         showNotification('删除失败', e.message);
     }

@@ -56,6 +56,7 @@ const APP_SUBSET = {
 /* 打包工具链（从 packaging/ 里挑，剔掉 payload/ dist/ node_modules/ 与临时脚本） */
 const PKG_FILES = [
     'main.js',
+    'media-preload.js',
     'package.json',
     'package-lock.json',
     'prepare-export.js',
@@ -356,6 +357,9 @@ function main() {
     fs.mkdirSync(pkgDst, { recursive: true });
     for (const f of PKG_FILES) copyFile(path.join(SRC, 'packaging', f), path.join(pkgDst, f));
     for (const d of PKG_DIRS) copyDir(path.join(SRC, 'packaging', d), path.join(pkgDst, d));
+    for (const rel of ['docs/ORIKA-dual-ui.md', 'scripts/test/orika-705.cjs']) {
+        copyFile(path.join(SRC, rel), path.join(DST, rel));
+    }
     // 公开 README 放到仓库根
     copyFile(path.join(SRC, 'packaging', 'public-README.md'), path.join(DST, 'README.md'));
 

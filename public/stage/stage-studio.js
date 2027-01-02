@@ -953,7 +953,7 @@
     const formatAiErr = (msg, fallback) => {
       const raw = String(msg || fallback || 'AI 请求失败');
       if (/401|expired|invalid.*key|unauthorized|密钥/i.test(raw)) {
-        return '当前配置的 AI API Key 已失效或过期（HTTP 401）。请前往右上角「原版工作台 → 设置 → AI 配置」更新有效密钥，或切换至本地 Ollama 模型。';
+        return '当前配置的 AI API Key 已失效或过期（HTTP 401）。请前往右上角「经典工作台 → 设置 → AI 配置」更新有效密钥，或切换至本地 Ollama 模型。';
       }
       return raw;
     };

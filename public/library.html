@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="fonts/misans/misans.css">
     <link rel="stylesheet" href="css/style.css">
 <link rel="stylesheet" href="css/batch-ops.css">
+<link rel="stylesheet" href="css/media-import.css">
     <link rel="stylesheet" href="css/online-browse.css">
     <link rel="stylesheet" href="css/magic-likes.css">
     <link rel="stylesheet" href="css/av-board.css">
@@ -317,6 +318,7 @@
                  原来这里还有 onclick="switchView('recent')"，与 app-shell.js:103 的监听器冲突：
                  点一次先跳「最近浏览」再被 latestActivity() 覆盖，行为不确定。 -->
             <button class="shell-primary-action" id="shellContinueBtn" type="button" title="回到最近浏览"><svg class="ic ic-play" width="16" height="16"><use href="#ic-play"/></svg><span>继续浏览</span></button>
+            <button class="shell-ai-action" id="healthOpen">片库维护</button>
             <a class="shell-ai-action" href="stage.html" title="返回 ORIKA 沉浸剧场" style="text-decoration:none;margin-left:4px;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg><span>沉浸剧场</span></a>
         </div>
         <div class="scan-progress" aria-hidden="true">
@@ -1621,8 +1623,33 @@
     <!-- 2026-11：漫画/小说库「书架工作台」新渲染器（放在 app.js 之前，保证 hash 直达/首屏也能挂载） -->
     <script src="js/read-workspace.js"></script>
     <script src="js/read-records.js"></script>
-    <script src="js/app.js?v=705"></script>
-<script src="js/batch-ops.js?v=705"></script>
+    <dialog id="mediaImport" aria-labelledby="importTitle">
+        <form id="importForm">
+            <header><span>ORIKA　/　经典工作台</span><button type="button" aria-label="关闭导入" id="importClose">×</button></header>
+            <h2 id="importTitle">添加媒体文件夹</h2>
+            <p>每次选择一种作品。先预览文件数量，再决定是否导入。</p>
+            <label for="importType">媒体类型</label>
+            <select id="importType">
+                <option value="film">电影</option><option value="cartoon">番剧</option>
+                <option value="comic">漫画</option><option value="novel">小说</option>
+            </select>
+            <label for="importPath">本机文件夹</label>
+            <div class="import-row">
+                <input id="importPath" placeholder="粘贴完整目录路径，如 D:\电影" required autocomplete="off">
+                <button type="button" id="importBrowse" hidden>浏览…</button>
+            </div>
+            <section aria-live="polite">
+                <progress id="importProgress" hidden></progress>
+                <p id="importStatus">预览不会修改文件。导入时会扫描子目录，按当前设置获取资料，并可能在作品旁写入封面和 NFO。</p>
+            </section>
+            <footer><a href="stage.html" id="importReturn">返回沉浸剧场</a><button id="importSubmit">预览文件</button></footer>
+        </form>
+    </dialog>
+    <script src="js/file-preview.js?v=1"></script>
+    <script id="healthScript" src="js/library-health.js" defer></script>
+    <script id="mediaImportScript" src="js/media-import.js?v=2" defer></script>
+    <script src="js/app.js?v=707"></script>
+<script src="js/batch-ops.js?v=706"></script>
     <script src="js/app-shell.js"></script>
     <!-- round173b：追番页模块（必须在 app.js 之后，供 switchView('series') 调用） -->
     <script src="js/series-view.js"></script>

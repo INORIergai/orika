@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 OWNER = 'INORIergai'
 REPO = 'orika'
 BRANCH = 'main'
-TAG = 'v7.0.5'
+TAG = 'v7.1.0'
 # 按脚本位置推导（round24）：不写死开发机绝对路径 —— 换台机器 clone 下来就能直接跑，
 # 也不会把作者的项目目录带进公开仓库。
 # 本脚本要同时兼容两种落点，所以这里做了探测：
@@ -36,7 +36,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.abspath(os.path.join(_HERE, '..'))
 PUB = os.path.join(_ROOT, 'git') if os.path.isdir(os.path.join(_ROOT, 'git')) else _ROOT
 GIT = os.environ.get('GIT_EXE') or 'C:/Program Files/Git/cmd/git.EXE'
-COMMIT_MSG = """v7.0.5：本地文件同步、隐私分区与断点续播
+COMMIT_MSG = """v7.1.0：双界面导入、续播与片库维护
+
+v7.0.5：本地文件同步、隐私分区与断点续播
 
 删除、改名和海报同步到作品目录，修复剧场分页与暂停续播。桌面渲染支持降级恢复，本版需全量安装。
 

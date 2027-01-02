@@ -1312,7 +1312,7 @@
           <div class="console-metrics-box">
             ${bgm.connected || bgm.hasToken
               ? `当前已连接 Bangumi 账号（模式：<b>${api.esc(bgm.mode || 'Token')}</b>），可随时双向同步在看番剧与评分。`
-              : '尚未绑定 Bangumi 账号，可在原版工作台配置 Bangumi Token / OAuth 后一键同步。'}
+              : '尚未绑定 Bangumi 账号，可在经典工作台配置 Bangumi Token / OAuth 后一键同步。'}
           </div>
           <div class="console-actions-row">
             <button class="btn-play" id="bgmSyncBtn" style="height:36px;font-size:12px;padding:0 18px;gap:6px;">${IC.sync}<span>立即双向同步</span></button>
@@ -1412,7 +1412,7 @@
             <span class="console-badge">${jfOk ? '已配置' : '未配置'}</span>
           </div>
           <div class="console-metrics-box">
-            ${jfOk ? '远程媒体服务器已就绪，点击下方按钮立即拉取远程片库。' : '尚未配置 Jellyfin 服务器地址与 API Key，可在原版工作台设置。'}
+            ${jfOk ? '远程媒体服务器已就绪，点击下方按钮立即拉取远程片库。' : '尚未配置 Jellyfin 服务器地址与 API Key，可在经典工作台设置。'}
           </div>
           <div class="console-actions-row">
             <button class="wall-tool-btn" id="jfBrowseBtn">拉取远程媒体列表</button>

@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const fs = require('fs');
 const path = require('path');
-const { configPath, lanInfo } = require('../utils/config');
+const liveConfig = require('../utils/config');
+const { configPath, lanInfo } = liveConfig;
 
 // 读取配置
 function readConfig() {
@@ -58,9 +59,14 @@ function ensureNewLibraryDefaults(cfg) {
     return cfg;
 }
 
+const folderKeys = ['filmFolders', 'cartoonFolders', 'comicFolders', 'novelFolders', 'scanFolders', 'animeFolders'];
+
 // 写入配置
 function writeConfig(cfg) {
     fs.writeFileSync(configPath, JSON.stringify(cfg, null, 4), 'utf8');
+    for (const key of folderKeys) {
+        if (Array.isArray(cfg[key])) liveConfig[key] = cfg[key];
+    }
 }
 
 // 获取完整配置（隐藏敏感字段）
@@ -167,6 +173,130 @@ router.get('/folders/:module', (req, res) => {
     }
 });
 
+// 首次导入只处理选中的目录，不调用全库扫描的失效记录清理。
+let importJob;
+function checkImportRequest(req) {
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)
+        || (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host))
+        throw new Error('请在运行 ORIKA 的电脑上添加本地目录');
+}
+
+async function indexFolder(job, files, type) {
+    const { getMovieByPath } = require('../utils/db');
+    try {
+        for (const file of files) {
+            job.currentFile = path.basename(file);
+            try {
+                if (getMovieByPath.get(file)) { job.skipped++; continue; }
+                if (!fs.lstatSync(file).isFile() || path.relative(file, fs.realpathSync.native(file)) !== '')
+                    throw new Error('文件已移动或变为链接，请重新预览');
+                const result = type === 'comic' ? await require('../utils/comic-scanner').indexComic(file)
+                    : type === 'novel' ? await require('../utils/novel-scanner').indexNovel(file)
+                    : await require('../utils/scanner').processSingleFile(file, type);
+                if (!result || result.ok === false) throw new Error(result?.error || '未能入库');
+                job.added++;
+            } catch (e) {
+                job.failed++;
+                if (job.errors.length < 5) job.errors.push(job.currentFile + ' · ' + e.message);
+            } finally {
+                job.current++;
+                await new Promise(resolve => setImmediate(resolve));
+            }
+        }
+    } finally {
+        job.running = false;
+        job.currentFile = '';
+    }
+}
+
+// 只枚举普通文件。按目录异步读取，避免大目录预览期间阻塞播放请求。
+async function previewFiles(folder, type) {
+    const extensions = type === 'comic' ? require('../utils/comic-scanner').COMIC_EXTENSIONS
+        : type === 'novel' ? require('../utils/novel-scanner').NOVEL_EXTENSIONS : liveConfig.allowedVideoExt;
+    const files = [], stack = [folder];
+    while (stack.length) {
+        const dir = stack.pop();
+        for (const item of await fs.promises.readdir(dir, { withFileTypes: true })) {
+            const file = path.join(dir, item.name);
+            if (item.isDirectory()) stack.push(file);
+            else if (item.isFile() && extensions.includes(path.extname(file).toLowerCase())) files.push(file);
+        }
+    }
+    const exists = require('../utils/db').db.prepare('SELECT 1 FROM movies WHERE filePath = ?');
+    files.sort();
+    const pending = [];
+    for (let i = 0; i < files.length; i++) {
+        if (i && i % 250 === 0) await new Promise(resolve => setImmediate(resolve));
+        if (!exists.get(files[i])) pending.push(files[i]);
+    }
+    return { files, pending };
+}
+
+router.post('/import', async (req, res) => {
+    try {
+        checkImportRequest(req);
+        const { type, folderPath, revision } = req.body || {};
+        if (!req.is('application/json') || !['film', 'cartoon', 'comic', 'novel'].includes(type))
+            throw new Error('请选择公开媒体类型');
+        if (typeof folderPath !== 'string' || !path.isAbsolute(folderPath))
+            throw new Error('请输入文件夹的完整路径');
+        if (!fs.existsSync(folderPath)) throw new Error('找不到这个文件夹，请检查路径或磁盘连接');
+        const folder = fs.realpathSync.native(folderPath);
+        if (!fs.statSync(folder).isDirectory() || path.dirname(folder) === folder)
+            throw new Error('请选一个媒体文件夹，不要选择整个磁盘');
+        fs.accessSync(folder, fs.constants.R_OK);
+        const cfg = readConfig();
+        const key = type + 'Folders';
+        let registered = false;
+        for (const k of folderKeys) {
+            for (const dir of cfg[k] || []) {
+                if (!dir) continue;
+                let root = path.resolve(dir);
+                try { root = fs.realpathSync.native(dir); } catch { /* 离线目录仍保留原配置 */ }
+                const common = path.relative(root, folder);
+                if (common === '' && k === key) { registered = true; continue; }
+                if ([common, path.relative(folder, root)].some(rel => !path.isAbsolute(rel) &&
+                    rel !== '..' && !rel.startsWith('..' + path.sep)))
+                    throw new Error('与现有媒体目录重叠，请选择独立文件夹或在扫描路径中管理');
+            }
+        }
+        const { files, pending } = await previewFiles(folder, type);
+        const scanner = require('../utils/scanner');
+        const crypto = require('crypto');
+        const hash = crypto.createHash('sha256').update(JSON.stringify([type, folder, files, pending])).digest('hex');
+        if (revision === undefined) {
+            return res.json({ code: 0, data: { folder, total: files.length, pending: pending.length,
+                revision: hash } });
+        }
+        if (revision !== hash) throw new Error('目录内容已变化，请重新预览');
+        if (!files.length) throw new Error('没有匹配的文件，请更换目录或类型');
+        const busy = type === 'film' ? scanner.getFilmScanStatus() : type === 'cartoon' ? scanner.getCartoonScanStatus()
+            : type === 'comic' ? require('../utils/comic-scanner').getComicScanStatus() : require('../utils/novel-scanner').getNovelScanStatus();
+        if (importJob?.running || busy.running) throw new Error('已有扫描在进行，请稍后重试');
+        if (JSON.stringify(readConfig()) !== JSON.stringify(cfg)) throw new Error('设置已变化，请重新预览');
+        if (!registered) {
+            (cfg[key] ||= []).push(folder);
+            writeConfig(cfg);
+        }
+        const job = importJob = { id: crypto.randomUUID(), type, folder, running: pending.length > 0, total: pending.length,
+            current: 0, currentFile: '', added: 0, skipped: files.length - pending.length, failed: 0, errors: [] };
+        res.json({ code: 0, data: job });
+        if (job.running) setImmediate(() => indexFolder(job, pending, type).catch(e => {
+            job.running = false;
+            job.failed++;
+            job.errors.push(e.message);
+        }));
+    } catch (e) { res.json({ code: -1, msg: e.message }); }
+});
+
+router.get('/import/:id', (req, res) => {
+    try {
+        checkImportRequest(req);
+        if (importJob?.id !== req.params.id) throw new Error('本次扫描已结束或服务已重启，请重新预览目录');
+        res.json({ code: 0, data: importJob });
+    } catch (e) { res.json({ code: -1, msg: e.message }); }
+});
+
 // 添加扫描路径到指定模块
 router.post('/folders/:module', (req, res) => {
     try {
@@ -176,8 +306,8 @@ router.post('/folders/:module', (req, res) => {
         if (!folderPath) return res.json({ code: -1, msg: '路径不能为空' });
 
         // 检查路径是否存在
-        if (!fs.existsSync(folderPath)) {
-            return res.json({ code: -1, msg: '路径不存在' });
+        if (!path.isAbsolute(folderPath) || !fs.statSync(folderPath, { throwIfNoEntry: false })?.isDirectory()) {
+            return res.json({ code: -1, msg: '请输入有效的文件夹绝对路径' });
         }
 
         const cfg = readConfig();
@@ -209,7 +339,7 @@ router.post('/folders/:module', (req, res) => {
 
         if (!cfg[folderKey]) cfg[folderKey] = [];
 
-        if (cfg[folderKey].includes(folderPath)) {
+        if (cfg[folderKey].some(p => path.relative(p, folderPath) === '')) {
             return res.json({ code: -1, msg: '该路径已存在' });
         }
 
@@ -218,7 +348,7 @@ router.post('/folders/:module', (req, res) => {
 
         res.json({
             code: 0,
-            msg: '添加成功，重启服务后生效',
+            msg: '扫描目录已添加',
             data: cfg[folderKey]
         });
     } catch (e) {
@@ -264,7 +394,7 @@ router.delete('/folders/:module', (req, res) => {
 
         res.json({
             code: 0,
-            msg: '删除成功，重启服务后生效',
+            msg: '扫描目录已移除',
             data: cfg[folderKey]
         });
     } catch (e) {
